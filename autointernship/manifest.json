@@ -44,7 +44,9 @@
     "https://app.trinethire.com/*",
     "https://*.clearcompany.com/*",
     "https://workforcenow.adp.com/*",
-    "https://recruiting.adp.com/*"
+    "https://recruiting.adp.com/*",
+    "https://myjobs.adp.com/*",
+    "https://recruitingbypaycor.com/*"
   ],
   "background": { "service_worker": "background.js" },
   "content_scripts": [
@@ -100,7 +102,9 @@
         "https://app.trinethire.com/companies/*",
         "https://*.clearcompany.com/careers/*",
         "https://workforcenow.adp.com/mascsr/*/mdf/recruitment/*",
-        "https://recruiting.adp.com/srccar/public/*"
+        "https://recruiting.adp.com/srccar/public/*",
+        "https://myjobs.adp.com/*",
+        "https://recruitingbypaycor.com/career/*"
       ],
       "js": ["bridge.js"],
       "all_frames": true,

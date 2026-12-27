@@ -3,7 +3,8 @@
 Covers the extension and both Claude skills; lines starting with "Extension:" are about the extension. The Chrome Web Store can skip versions. Downloads: [releases](https://github.com/pqthangv/AutoInternshipClaude/releases).
 
 ## Unreleased
-Nothing yet.
+- Extension: fills Paycor and ADP MyJobs forms, resume upload included.
+- Extension: no longer answers for your employers, references or a degree you aren't studying for.
 
 ## 1.2.1 - 2026-12-26
 - Extension: fills ADP, IBM, Siemens, Millennium, isolved Hire, TriNet Hire and ClearCompany forms.

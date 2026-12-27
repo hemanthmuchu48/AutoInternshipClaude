@@ -48,8 +48,9 @@
   // Fields that ask about someone else (a referrer, a manager) rather than you.
   const NOT_SELF = /\b(refer\w*|reference|emergency|manager|supervisor|recruiter|parent|guardian|spouse|company|employer|school|hiring)\b/;
   // Not your phone either: a work, office or fax number (Taleo asks for Cellular, Home and Work numbers), or a second
-  // one (Taleo Business Edition's "Secondary Phone" and John Deere's "Other Phone no" got the same number again).
-  const NOT_PHONE = new RegExp(NOT_SELF.source + '|\\b(type|code|extension|ext|work|office|business|fax|secondary|alternate|alternative|other)\\b');
+  // one (Taleo Business Edition's "Secondary Phone" and John Deere's "Other Phone no" got the same number again), nor a
+  // school's (Paycom's "Institution Phone Number").
+  const NOT_PHONE = new RegExp(NOT_SELF.source + '|\\b(institution|college|university|type|code|extension|ext|work|office|business|fax|secondary|alternate|alternative|other)\\b');
   // Name boxes for a name other than your current one: "Secondary Last Name" (SmartRecruiters, for a second
   // surname), "Former Last Name", "Previous Last Name", "Maiden Name", "Other names used". Your own name went
   // into them on five forms up to 2026-12-10; they stay empty for Claude, who leaves them when you have none.
@@ -128,6 +129,32 @@
     const today = now.getFullYear() * 12 + now.getMonth() + 1;
     const at = ends.map(whenOf);
     return at.length > 0 && at.every((w) => w != null && w > today);
+  }
+
+  // "Are you currently enrolled in a PhD program?" asks about one level of study: a bachelor's student got Yes, for being
+  // enrolled at all. levelsIn: the levels a question or a degree names. A question that names none, or only a college or
+  // university, asks whether you study; one that names some is Yes only when yours is among them.
+  const LEVELS = {
+    school: /\bhigh school\b|\bsecondary school\b/,
+    associate: /\bassociate'?s?'? degree\b|\bassociate'?s\b/,
+    bachelor: /\bbachelor'?s?\b|\bundergrad(uate)?s?\b|\bb\.?\s?(s|a|sc|eng|tech)\b/,
+    master: /\bmaster'?s?\b|\bmba\b|\bm\.?\s?(s|sc|eng)\b|(?<!under|under[- ]|post[- ]?)\bgrad(uate)? (degree|program|school|student|studies|level)/,
+    doctor: /\bph\.?\s?d\b|\bdoctor(al|ate|s)?\b|(?<!under|under[- ]|post[- ]?)\bgrad(uate)? (degree|program|school|student|studies|level)/,
+  };
+  const levelsIn = (s) => Object.keys(LEVELS).filter((k) => LEVELS[k].test(norm(s)));
+  const ENROLLED = /\b(are you|currently) (currently )?(enrolled|a (current )?(full[- ]time |part[- ]time )?(college |university )?student)\b|\benrolled (in|at)\b/;
+  function enrolledAnswer(p, label) {
+    const study = yn(p.enrolled);
+    const q = questionsOf(label).find((x) => ENROLLED.test(x)) || label; // not a notice beside it ("open to Master's students")
+    const asked = levelsIn(q);
+    if (study !== 'yes' || !asked.length || (asked.join() === 'school' && /\b(college|university)\b/.test(q))) return study;
+    const now = new Date();
+    const today = now.getFullYear() * 12 + now.getMonth() + 1;
+    const schools = (p.education || []).filter((e) => e && e.degree);
+    const going = schools.filter((e) => { const w = whenOf(e.end || ''); return w != null && w >= today; });
+    const mine = (going.length ? going : schools.slice(0, 1)).flatMap((e) => levelsIn(e.degree));
+    if (!mine.length) return null; // the profile doesn't say which: left for you
+    return mine.some((l) => asked.includes(l)) ? 'yes' : 'no';
   }
 
   // A question about when full-time work can start (IBM's asks for a month and year) isn't about the internship: a student
@@ -430,6 +457,73 @@
       () => yes(!current), () => answer(school && e.degree)][ask]();
   }
 
+  // ClearCompany says it nowhere: each job is a row of plain boxes ("Company Name", "Address", "City", "State"), and every
+  // employer's address became your home address. So a box that comes after a Company or School box, in the smallest part of
+  // the page that holds both, belongs to that job or school. A part that also asks for your name or email is the whole
+  // form: there it counts only when the two are lines of one list, close together, with no box like it in between.
+  const ENTRY_NAME = /^(name of )?(the )?(company|employer|organi[sz]ation|school|college|university|institution)( (name|or|and|company|employer|organi[sz]ation|school|college|university|institution))*$/;
+  const OWN_BOX = /^(legal |your )?(first|last|full) name$|^e[ -]?mail( address)?$/;
+  const up = (n) => n.parentElement || n.getRootNode().host || null; // out of a component too
+  const inside = (n, c) => { for (let x = c; x; x = up(x)) if (x === n) return true; return false; };
+  let page = null; // the page's boxes with their labels, and its headings: read once per fill, again for a box that came later
+  const PAGE_BOXES = 'input:not([type="hidden"]):not([type="radio"]):not([type="checkbox"]):not([type="file"]), select, textarea, sdf-select-simple';
+  function boxesOnPage(el) {
+    if (!page || (el.matches(PAGE_BOXES) && !page.boxes.some((b) => b.el === el))) {
+      const words = (b) => (b.tagName === 'SDF-SELECT-SIMPLE' ? norm(drawnLabel(b)) : labelFor(b));
+      page = { rows: new Map(), boxes: deepQuery(document, PAGE_BOXES).map((b) => ({ el: b, label: words(b).replace(/[/,&]+/g, ' ').replace(/\s+/g, ' ').trim() })) };
+    }
+    return page.boxes;
+  }
+  function inEntryRow(el) {
+    const boxes = boxesOnPage(el);
+    if (page.rows.has(el)) return page.rows.get(el);
+    const answer = () => {
+      const at = boxes.findIndex((b) => b.el === el);
+      if (at < 0 || !boxes.some((b, i) => i < at && ENTRY_NAME.test(b.label))) return false;
+      for (let n = up(el), last = el; n && n !== document.documentElement; last = n, n = up(n)) {
+        const here = boxes.map((b, i) => ({ ...b, i })).filter((b) => inside(n, b.el));
+        const names = here.filter((b) => ENTRY_NAME.test(b.label) && b.el !== el);
+        if (!names.length) continue;
+        if (!here.some((b) => OWN_BOX.test(b.label))) return names[0].i < at;
+        const name = names.filter((b) => b.i < at).pop();
+        if (!name || at - name.i > 6 || boxes.slice(name.i, at).some((b) => OWN_BOX.test(b.label) || b.label === boxes[at].label)) return false;
+        const line = [...n.children].find((c) => inside(c, name.el));
+        return !!line && here.filter((b) => inside(line, b.el)).length === 1 && here.filter((b) => inside(last, b.el)).length === 1;
+      }
+      return false;
+    };
+    const v = answer();
+    page.rows.set(el, v);
+    return v;
+  }
+
+  // Boxes under a "References" heading ask about your references: on a SuccessFactors form with "REFERENCE #1" and
+  // "REFERENCE #2" above plain Name, Phone Number and E-Mail Address boxes, both were given your own. The words can be plain
+  // text rather than a heading, so any short text that says only that counts, up to the next heading.
+  const REFERENCE_HEAD = /^\W*((professional|personal|business|work|employment|character|academic|your|additional) )*references?( (information|details|contacts?))?\W*(no\b\W*|number\b\W*)?(\d+|one|two|three)?\W*$/;
+  function underReference(el) {
+    boxesOnPage(el);
+    if (!page.heads) {
+      page.heads = [...document.querySelectorAll('h1, h2, h3, h4, h5, h6, [role="heading"], .rcmFormSectionTitle')].map((n) => ({ n, ref: false }));
+      for (const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT); w.nextNode();) {
+        const text = w.currentNode.nodeValue;
+        if (text.length > 80 || !/reference/i.test(text) || !REFERENCE_HEAD.test(norm(text))) continue;
+        const n = w.currentNode.parentElement;
+        const l = n.closest('label');
+        if ((l && (l.control || l.htmlFor)) || n.closest('a, option, script, style, nav')) continue; // a box's own label, a link
+        page.heads.push({ n: w.currentNode, ref: true });
+      }
+      page.heads.sort((a, b) => (a.n.compareDocumentPosition(b.n) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
+    }
+    if (!page.heads.some((h) => h.ref)) return false;
+    let n = el;
+    for (let r = n.getRootNode(); r.host; r = n.getRootNode()) n = r.host;
+    const above = page.heads.filter((h) => h.n.compareDocumentPosition(n) & Node.DOCUMENT_POSITION_FOLLOWING);
+    return above.length > 0 && above[above.length - 1].ref;
+  }
+  // The rules that give your own name, contact details, address, links or jobs.
+  const isOwn = (rule) => !!(rule.name || rule.same || rule.home || rule.url || rule.idx === 'work' || rule.value === phoneValue);
+
   function inEntry(label, hints, el) {
     if (avatureRow(el)) return true;
     const name = el.getAttribute('name') || el.id || '';
@@ -438,7 +532,7 @@
     const title = section && section.querySelector('.rcmFormSectionTitle');
     if (title && SF_ENTRIES.test(norm(title.textContent))) return true; // textContent: the words are in a button
     if (el.closest('#WorkExperienceSection, #EducationSection')) return true; // UKG: a job's "Location" isn't your address
-    return ENTRY_LABEL.test(label || '') || hints.some((h) => ENTRY_HINT.test(h));
+    return ENTRY_LABEL.test(label || '') || hints.some((h) => ENTRY_HINT.test(h)) || inEntryRow(el);
   }
 
   // Lists of lengths of time: "5-12 weeks", "More than 12 weeks", "7 months or more", "Immediately". A choice's shortest
@@ -521,6 +615,8 @@
     { re: /\b(select|provide|enter|indicate|name)\b[^?.]*\b(university|college|institution|school)\b[^?.]*\b(attend\w*|graduated|completed|enrolled)\b/, max: 200,
       clean: (l) => sentencesOf(l)[0] || l, only: (l) => !/\b(country|state|city|located|location|years?|date|when|gpa|majors?|minors?|high school|id|number|e-?mail|address|phone|website|professors?|advis[eo]rs?|references?|clubs?|courses?)\b/.test(sentencesOf(l)[0] || l),
       value: (p) => ((p.education || [])[0] || {}).school },
+    // Paycor: "Completed / Graduated", "Incomplete / Qualification Not Earned" or "Incomplete / Still Attending".
+    { re: /^qualification status$/, max: 40, kinds: ['select'], value: (p) => (stillStudying(p) ? 'still attending' : null), pick: (v, options) => options.find((o) => /\bstill attending\b/i.test(o.text)) || null },
     { key: 'edu.degree', re: /\bdegree\b|\bqualification\b/, max: 40, not: /\b(speciali[sz]ation|field|subject|major|discipline|area|do you|have you|minimum|require\w*|year|date)\b/, idx: 'education', field: 'degree', degree: true },
     { key: 'edu.minor', re: /\bminor\b/, max: 40, not: /\b(under|age|18|are you|parent|guardian)\b/, idx: 'education', field: 'minor' },
     { key: 'edu.field', re: /\bmajor\b|\bfield of study\b|\bdiscipline\b|\barea of study\b|\bconcentration\b|\bcourse of study\b|^subject$|\bspeciali[sz]ation of degree\b/, max: 50, idx: 'education', field: 'field' },
@@ -548,7 +644,7 @@
     // Student and internship questions
     // "What year are you currently in school?" (28 Workday reports to 2026-12-09) too.
     { re: /\b(class|academic|student) (standing|level|year)\b|\b(current )?year (in|of) (school|study|college|university|program)\b|\bclassification\b|\bcurrent (school |academic )?year\b|\bschool year\b|\bwhat year are you (currently )?(in|at)\b/, max: 80, kinds: YESNO_KINDS, value: (p) => p.classStanding },
-    { re: /\b(are you|currently) (currently )?(enrolled|a (current )?(full[- ]time |part[- ]time )?(college |university )?student)\b|\benrolled (in|at)\b/, max: 250, yesno: true, kinds: YESNO_KINDS, value: (p) => yn(p.enrolled) },
+    { re: ENROLLED, max: 250, yesno: true, kinds: YESNO_KINDS, value: enrolledAnswer },
     { re: DEGREE_HELD, max: 250, not: DEGREE_PENDING, yesno: true, kinds: YESNO_KINDS, value: (p) => (stillStudying(p) ? 'no' : null) },
     // IBM opens its job and school tables on these two.
     { re: /^do you have (any )?(past|previous|prior) (work|working|job|employment|professional) experience\??$/, max: 80, yesno: true, kinds: ['select', 'radio'], value: (p) => ((p.work || []).length ? 'yes' : null) },
@@ -642,8 +738,9 @@
     let out = '';
     let stopped = false;
     const walk = (n) => {
-      if (stopped || out.length > 400 || (skip && skip.has(n))) return;
+      if (stopped || out.length > 400) return;
       if (n === until) { stopped = true; return; }
+      if (skip && skip.has(n)) return;
       if (n.nodeType === 3) { out += n.nodeValue + ' '; return; }
       if (n.nodeType !== 1 && n.nodeType !== 11) return;
       const tag = n.tagName;
@@ -739,6 +836,20 @@
     return norm(t) === 'location' && STREET_LABEL.test(norm(el.placeholder)) ? el.placeholder : t;
   }
 
+  // Paycor writes each question in a block of its own before the block with the box, linked to nothing, and a counter under
+  // each long answer box ("14997"), which was read as its label. A pay question has three boxes (currency, "Amount",
+  // "Frequency"), and only the first has words before it.
+  function paycorLabel(el) {
+    const section = el.closest('.gnewtonSectionClass');
+    if (!section || el.type === 'checkbox' || el.type === 'radio') return ''; // a choice has words of its own
+    const words = [...section.querySelectorAll('.gnewtonQuestionLabelClass, .gnewtonFieldLabelClass')]
+      .filter((l) => l.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING).map((l) => cleanText(l));
+    const last = words.length - 1;
+    if (last < 0 || norm(words[last])) return words[last] || '';
+    const above = words.filter((w) => norm(w)).pop();
+    return above ? [above, el.title].filter(Boolean).join(' - ') : el.title || '';
+  }
+
   // ADP Recruiting (Dojo's dijit) writes a plain <label> above each box, linked to nothing, and puts a second, read-only
   // box for its warning icon beside the real one, so the words around the box weren't found and every label was empty.
   // A question can come after a paragraph of law: then only the question is its label.
@@ -783,7 +894,7 @@
     const ids = el.getAttribute('aria-labelledby');
     if (ids) for (const id of ids.split(/\s+/)) { const n = byId(el, id); if (n) add(cleanText(n)); }
     let label = parts.join(' ');
-    if (!norm(label)) label = strayLabel(el) || dijitLabel(el);
+    if (!norm(label)) label = strayLabel(el) || dijitLabel(el) || paycorLabel(el);
     if (!norm(label)) label = el.getAttribute('data-question-title') || ''; // isolved Hire's two "how did you hear" lists share a label
     if (!norm(label)) label = nearbyText(el);
     if (!norm(label)) label = textBefore(el);
@@ -800,7 +911,15 @@
   // Taleo ends a required box's label with "required.", " . Required." or " . Required" (see norm).
   const TALEO_REQUIRED = /(\s*\.\s*\brequired\.?|\s+required\.)\s*$/i;
   const tidy = (s) => String(s || '').replace(/[*✱]/g, ' ').replace(/\((required|optional)\)/gi, ' ').replace(/\s+/g, ' ').trim().replace(TALEO_REQUIRED, '').slice(0, 200);
-  const isRequired = (el, raw) => !!(el && (el.required || el.getAttribute('aria-required') === 'true')) || /[*✱]|\(required\)/i.test(raw || '') || TALEO_REQUIRED.test(String(raw || '').trim());
+  // ADP MyJobs marks a required box only in the words beside its component (a phone's Extension box shares them).
+  const adpRequired = (el, raw) => {
+    let n = el;
+    for (let r = n && n.getRootNode(); r && r.host; r = n.getRootNode()) n = r.host;
+    const group = n && n !== el && n.closest('adp-form-group');
+    const words = group && group.querySelector(':scope > label');
+    return !!(words && words.querySelector('.required') && norm(cleanText(words)).startsWith(norm(raw)));
+  };
+  const isRequired = (el, raw) => !!(el && (el.required || el.getAttribute('aria-required') === 'true')) || /[*✱]|\(required\)/i.test(raw || '') || TALEO_REQUIRED.test(String(raw || '').trim()) || adpRequired(el, raw);
 
   function hintsFor(el) {
     return [el.getAttribute('name'), el.id, el.getAttribute('data-automation-id'), el.getAttribute('data-qa'), el.getAttribute('data-testid')]
@@ -827,6 +946,7 @@
   function matches(rule, label, hints, el) {
     if (rule.within && !el.closest(rule.within)) return false;
     if (rule.home && inEntry(label, hints, el)) return false;
+    if (isOwn(rule) && underReference(el)) return false;
     if (rule.only && label && !rule.only(label)) return false;
     const texts = label ? [label, ...hints] : hints;
     if (rule.not && texts.some((t) => rule.not.test(t))) return false;
@@ -1306,7 +1426,15 @@
 
   // quiet: without focusing the box. Paylocity's date box keeps its own copy of what's typed while it has focus and
   // empties itself on blur when a script set the value in between, but keeps a value set while it isn't focused.
+  // ADP MyJobs' phone box reads keys and pastes only: a value set by script shows in it, and the form gets nothing.
+  const adpPhone = (el) => { const h = el.getRootNode().host; return !!h && h.tagName === 'SDF-PHONE-NUMBER-INPUT'; };
   function setValue(el, value, quiet = false) {
+    if (adpPhone(el) && value) {
+      const data = new DataTransfer();
+      data.setData('text/plain', value);
+      el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true, composed: true }));
+      return;
+    }
     const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype
       : el.tagName === 'SELECT' ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
     const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
@@ -1718,14 +1846,15 @@
   // Likewise a phone box whose placeholder is the format ("xxx xxx xxxx" on Paycom, beside its own +1 country list,
   // where "+1..." typed into the box would carry the country code twice). null: no such placeholder, or a number
   // from another country. An example number in the US form, "(201) ...", is the same thing (Tesla, beside its own "+1").
-  const PHONE_MASK = /^[\s().-]*(?:[x9][\s().-]*){10}$/i;
+  // Paycor writes it "(ddd) ddd-dddd".
+  const PHONE_MASK = /^[\s().-]*(?:[x9d][\s().-]*){10}$/i;
   const PHONE_EXAMPLE = /^\(\d{3}\) ?\d{3}-\d{4}$/;
   function maskedPhone(phone, placeholder) {
     const ph = String(placeholder || '').trim();
     const d = (PHONE_MASK.test(ph) || PHONE_EXAMPLE.test(ph)) && phoneDigits(phone);
     if (!d) return null;
     let i = 0;
-    return ph.replace(PHONE_EXAMPLE.test(ph) ? /\d/g : /[x9]/gi, () => d[i++]);
+    return ph.replace(PHONE_EXAMPLE.test(ph) ? /\d/g : /[x9d]/gi, () => d[i++]);
   }
 
   // A list labeled only with a prompt ("Make a Selection": Paycom's race list, under its Ethnicity list) asks what
@@ -2171,11 +2300,13 @@
     };
     return { opener, rows, chosen, search: () => null, whole: () => true, close: () => { if (open()) press(opener); } };
   }
+  // ADP MyJobs' lists carry their question inside the component, out of sight, with the words people see in a block beside it.
+  const sdfLabel = (el) => { const l = el.shadowRoot && el.shadowRoot.querySelector('label[part="label"]'); return l ? cleanText(l) : ''; };
   function drawnLabel(el) {
     const around = el.getRootNode().host;
     const own = around && around.tagName === 'WFN-DROPDOWN-LIST' ? around : el;
     const l = own.id && own.getRootNode().querySelector(`label[for="${CSS.escape(own.id)}"]`);
-    return (l && cleanText(l)) || own.getAttribute('label-text') || rawLabel(own) || own.getAttribute('placeholder') || '';
+    return (l && cleanText(l)) || own.getAttribute('label-text') || sdfLabel(own) || rawLabel(own) || own.getAttribute('placeholder') || '';
   }
 
   // What to type into a search box: a state by its name, since "IL" also finds every place with those letters in it.
@@ -2512,23 +2643,28 @@
     }
     // The question comes before the choices. Text after the last one is a notice: iCIMS's disability form
     // ends its choices with a "PUBLIC BURDEN STATEMENT" and asks "Please check one of the boxes below:" in the
-    // table row above. So: text before the last choice, then the line just above the group, then (as before)
-    // any text around it.
+    // table row above. So: text before the first choice, then before the last one, then the line just above the group,
+    // then (as before) any text around it.
+    // ClearCompany puts a follow-up box between Yes and No ("Please indicate when you ... receive your PhD."), whose words
+    // were read as the question. Boxes among the choices are part of this question, so they don't end the search for it.
     const last = radios[radios.length - 1];
+    const own = Math.max(radios.length, controlCount(box));
+    // A choice inside its own label: the text ends at the label, which is skipped as a whole.
+    const startOf = (r) => { for (let n = r; n && n !== box; n = n.parentElement) if (skip.has(n)) return n; return r; };
     const around = (until) => {
       let node = box;
       for (let i = 0; node && i < 3; i++, node = node.parentElement) {
-        if (i > 0 && controlCount(node) > radios.length) break;
+        if (i > 0 && controlCount(node) > own) break;
         const t = cleanText(node, skip, until);
         if (norm(t).length >= 3) return t.slice(0, 300);
       }
       return '';
     };
-    const before = around(last);
+    const before = around(startOf(radios[0])) || around(startOf(last));
     if (before) return before;
     let node = box;
     for (let i = 0; node && i < 3; i++, node = node.parentElement) {
-      if (i > 0 && controlCount(node) > radios.length) break;
+      if (i > 0 && controlCount(node) > own) break;
       const prev = node.previousElementSibling;
       if (prev) {
         const t = controlCount(prev) ? '' : cleanText(prev);
@@ -2547,7 +2683,7 @@
     // <div role="radiogroup">"). The first text before the group, as long as no other box comes first.
     node = box;
     for (let i = 0; node && i < 6; i++, node = node.parentElement) {
-      if (i > 0 && controlCount(node) > radios.length) break;
+      if (i > 0 && controlCount(node) > own) break;
       for (let prev = node.previousElementSibling; prev; prev = prev.previousElementSibling) {
         if (controlCount(prev)) return '';
         const t = cleanText(prev);
@@ -2729,8 +2865,9 @@
 
   // Boxes on an application page that aren't part of the application: isolved Hire's "Sign Up For Job Alerts" form got
   // your city and job title. And the search box of a list drawn by Chosen (see listSkin).
-  // Nor the box that filters an open list on ADP Workforce Now.
-  const NOT_THE_FORM = '#refer-widget, .refer-widget, .chosen-container, #select-filter-input';
+  // Nor the box that filters an open list on ADP Workforce Now, nor the one Paycor hides from people ("Fax Number") to catch
+  // programs that fill every box.
+  const NOT_THE_FORM = '#refer-widget, .refer-widget, .chosen-container, #select-filter-input, .nt-aux-contact';
   // One box per digit of a code sent to you ("Digit 1 of 6", isolved Hire): yours to type, so not even listed as left.
   const CODE_DIGIT = /^(digit|character) \d+ of \d+$/;
 
@@ -2750,6 +2887,7 @@
     const resume = opts.skipResume ? null : data.resume || null;
 
     clearMarks();
+    page = null;
     await openSections();
     // saved: how many saved answers the extension has. Claude adds new ones to profile.json, which reaches the
     // extension only when you restore it from that backup; the count in the report shows when that was missed.
@@ -2799,8 +2937,19 @@
       if (named.has(el)) continue;
       if (el.closest(NOT_THE_FORM)) continue;
       if (adpAddress(el) && adpWaits()) { met.delete(el); continue; }
-      // The flag list beside a phone box (react-phone-number-input) has no label and starts on a country.
+      // The flag list beside a phone box (react-phone-number-input) has no label and starts on a country. ADP's is a list
+      // inside its phone component, with the phone's own label.
       if (el.tagName === 'SELECT' && el.name === 'phoneCountry' && hasValue(el)) { seenLists.add(el); continue; }
+      if (el.getAttribute('embedded-context') === 'phone-number') continue;
+      // ADP's list for several answers: worked by hand, so only reported.
+      if (el.tagName === 'SDF-MULTI-SELECT') {
+        const chosen = el.shadowRoot && el.shadowRoot.querySelector('#selected-label');
+        const t = chosen ? cleanText(chosen) : '';
+        if (!isVisible(el)) continue;
+        if (t && !/^0 items\b/i.test(t)) notePrefilled(stats, sdfLabel(el), t);
+        else noteLeft(el, stats, sdfLabel(el), 'search list', { required: isRequired(chosen, sdfLabel(el)) });
+        continue;
+      }
       const date = ukgDate(el);
       if (date) {
         if (!dates.has(date.host)) { dates.add(date.host); await fillUkgDate(date, p, counters, stats); }
@@ -2926,9 +3075,11 @@
         if (want && res && !res.yesno && phoneDigits(res.value) === want) res = { ...res, value: want };
       }
       if (kind === 'text' && res && res.rule && res.rule.value === phoneValue) {
-        const masked = maskedPhone(p.phone, el.placeholder);
+        const masked = maskedPhone(p.phone, el.placeholder) || (adpPhone(el) && phoneDigits(p.phone)); // ADP's has a country list beside it
         if (masked) res = { ...res, value: masked };
       }
+      // Paycor's pay amount goes with the period chosen beside it, which starts on Yearly: both are left.
+      if (el.title === 'Amount' && el.closest('.gnewtonSectionClass')) res = null;
       if (el.id === 'desiredSalaryId' && res) { const n = payNumber(p); res = n ? { ...res, value: n } : null; } // see payUnit
       if (kind === 'text' && WORK_COMPANY.test(el.id || '') && hasValue(el)) {
         const note = companyWithLocation(el);
@@ -2952,6 +3103,7 @@
       // "Flexible"), and those were reported as Filled with an empty value.
       // A box that changes the number is undone and left: a digits-only GPA box turned "4.0" into "40" (Bass Pro).
       const applied = !!res && apply(el, kind, res);
+      if (applied && adpPhone(el)) await wait(100); // it draws the number itself
       if (applied && res.typed) await retypeQuietly(el, res.typed);
       if (applied && hasValue(el, true) && !lostDecimal(el, res)) {
         noteFilled(el, stats, raw, kind === 'select' ? el.options[el.selectedIndex].text : el.value, res.nearest ? res.value : null);
@@ -2968,7 +3120,7 @@
       }
     } };
     let i = 0; // the next dropdown to work (see runLists)
-    const FIELDS = `input, select, textarea, button[aria-haspopup="listbox"], ${DRAWN}`;
+    const FIELDS = `input, select, textarea, button[aria-haspopup="listbox"], sdf-multi-select, ${DRAWN}`;
     await walk(deepQuery(document, FIELDS));
 
     for (const radios of groups.values()) fillRadioGroup(radios, p, counters, stats);
