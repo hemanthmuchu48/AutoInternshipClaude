@@ -233,7 +233,9 @@ posting, the profile's salary, else "Flexible" in a text box, else list it under
 The posting was judged before you: a line in it about sponsorship or class year never stops the form. Stop as
 ineligible only for a closed posting, a start before availableFrom, or a form question requiring a status the user
 doesn't have (U.S. citizen, U.S. person, clearance) (filling.md, "Logging the tracker row"). Before stopping for
-a closed posting, open job-posting.md's Apply at address if it has one you haven't opened.
+a closed posting, open job-posting.md's Apply at address if it has one you haven't opened. When profile.json's
+applyDespiteDates is yes, dates never stop the form: answer every date question truthfully from availableFrom and
+availableUntil, even when a No ends the application; list a required one with no true choice under Questions.
 Authorized to work "without restrictions", "on an unrestricted basis" or "permanently" is No when workAuthDetails
 names a visa or permit; plainly authorized to work is workAuthorized (filling.md, "How to answer").
 A required middle name the user doesn't have: a single space, then "N/A" if the form refuses the space; never ask

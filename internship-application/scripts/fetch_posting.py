@@ -34,7 +34,8 @@ authorization, citizenship, U.S. person status or a clearance the user can't hav
 undergraduate, a set start date or work dates before availableFrom, in the text, a form question or as work
 months in the title, a posting the site says no longer exists), "check" for wording a person should judge (a
 minimum length longer than availableFrom to availableUntil, or work in the school year for a user free only in the
-summer, among them), else "ok", with the sentences behind it. Sponsorship alone never skips: below
+summer, among them), else "ok", with the sentences behind it. With the profile's applyDespiteDates, dates that don't
+fit are only noted ("dates_dont_match"), unless the job starts in the school year. Sponsorship alone never skips: below
 senior year it doesn't stop an application (SKILL.md step 2). --move-skips (with --jobs) moves skipped lines
 below "# done" with the reason, so no batch picks them again. Batch 2026-11-08 spent $2.41 of $17.76 on four
 tailoring agents for postings that were then skipped.
@@ -1475,7 +1476,7 @@ def user_status(prof):
     days = dates_in(avail, year)
     until = str(prof.get('availableUntil') or '').strip()
     ends = dates_in(until, year)
-    return {'citizen': citizen, 'permanent': bool(re.search(r'green card|permanent resident|\blpr\b', auth)),
+    st = {'citizen': citizen, 'permanent': bool(re.search(r'green card|permanent resident|\blpr\b', auth)),
             'visa': visa.group(0).upper().replace(' ', '-') if visa else '', 'degree': degree_level(degree),
             'below_senior': below_senior(prof, term.group(0) if term else 'Summer 2027'), 'sponsor': prof.get('needsSponsorship') == 'yes',
             # the earliest day the user can start: a month alone ("June 2027") means its first day
@@ -1483,6 +1484,15 @@ def user_status(prof):
             # the last day the user can work: a month alone ("August 2027") means its last day
             'available_until': ends[-1][3] if ends else None, 'available_until_text': until,
             'season': term.group(1).lower() if term else None, 'wanted': wanted_roles(prof)}
+    if str(prof.get('applyDespiteDates') or '').strip().lower() == 'yes':
+        # The same reading for a user who applies whatever the dates (the user's call, 2026-12-27): only a start in the school
+        # year still counts, and no length is too long. date_note() says what doesn't fit.
+        st['loose'] = dict(st, summer=summer_only(st), available_until=None, available_text=f'{avail} by two months or more',
+                           available_from=st['available_from'] and st['available_from'] - dt.timedelta(days=SCHOOL_YEAR_DAYS))
+    return st
+
+
+SCHOOL_YEAR_DAYS = 60  # a job that starts this long before availableFrom is work during the school year
 
 
 MONTH_ABBR = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec']
@@ -1763,6 +1773,8 @@ def part_time(low):
 
 def summer_only(st):
     """The user can work only a short window (availableFrom to availableUntil, a summer)."""
+    if 'summer' in st:  # user_status's looser reading has no last day
+        return st['summer']
     first, last = st.get('available_from'), st.get('available_until')
     return bool(first and last and (last - first).days <= 150)
 
@@ -1804,6 +1816,19 @@ def sentences(text):
 def screen(p, st):
     """skip, check or ok, with the sentences behind it. skip only for clear cases: the posting excludes the
     user's status, needs a citizenship the user doesn't have, or is a graduate-only role for an undergraduate."""
+    verdict, why = screen_lines(p, st.get('loose') or st)
+    return verdict, why[:3]
+
+
+def date_note(p, st):
+    """For a user who applies whatever the dates: the posting's lines whose dates don't fit theirs, else []."""
+    if not st.get('loose'):
+        return []
+    return [w for w in screen_lines(p, st)[1] if w.startswith(('starts before', 'lasts '))][:2]
+
+
+def screen_lines(p, st):
+    """screen()'s verdict with every line behind it."""
     hits = []
     not_citizen = st['citizen'] is False
     not_pr = not_citizen and not st['permanent']
@@ -1972,7 +1997,7 @@ def screen(p, st):
         line = f'{rule}: "{s[:200]}"'
         if line not in why:
             why.append(line)
-    return verdict, why[:3]
+    return verdict, why
 
 
 def move_skips(path, skipped):
@@ -2082,6 +2107,8 @@ def as_markdown(url, site, p):
              + (' (company name from the link: check it against the description)' if p.get('company_from_url') else '')]
     if p.get('screen_why'):
         lines.append(f"- Eligibility screen: {p['screen']}: " + '; '.join(p['screen_why']))
+    if p.get('date_note'):
+        lines.append("- Dates: these don't fit the profile's; apply anyway: " + '; '.join(p['date_note']))
     if p.get('cover_line'):
         lines.append(f"- Cover letter: {p['cover_line']}")
     lines += ['', '## Description', '', p['description'] or '(empty: open the posting in the browser)']
@@ -2149,6 +2176,7 @@ def link_screen(url, st, term, title=''):
     shorten titles ("Software Engineering Intern" for Bombardier's ".../Wichita-Software-Engineering-Intern-
     (Year-round)-KS-67209/..."). As in other_term(), a link's season counts only when the list's title names no
     term (reposted requisitions keep old words: Plexus's "Summer 2027" posting's link says "Fall 2026")."""
+    st = st.get('loose') or st
     words = fi.link_words(url)
     if not words:
         return None
@@ -2189,6 +2217,7 @@ def fetch_item(n, url, out_dir, status, rows, blocked, note_company=None):
             raise Failed("the page's job data has no title or description. Open it in the browser.")
         if status:
             p['screen'], p['screen_why'] = screen({**p, 'url': url}, status)  # the link's words count for unclear titles
+            p['date_note'] = date_note(p, status) if p['screen'] != 'skip' else []
         p['cover_letter'], p['cover_line'] = cover_letter(site, p)
         path = os.path.join(out_dir, file_name(n, p)) if out_dir else None
         if path:
@@ -2202,6 +2231,8 @@ def fetch_item(n, url, out_dir, status, rows, blocked, note_company=None):
             item['screen'] = p['screen']
             if p['screen_why']:
                 item['screen_why'] = p['screen_why']
+            if p['date_note']:
+                item['dates_dont_match'] = p['date_note']
         if p.get('apply_url'):
             item['apply_url'] = p['apply_url']
         if p.get('company_from_url'):
@@ -2518,8 +2549,9 @@ def pick_batch(a, status, rows, tracker_note):
         if title and fi.not_internship(title, term):
             moved[i] = 'not an internship'
             continue
-        if title and title_early(title, status) == 'skip':
-            moved[i] = f"starts before {status['available_text']}"
+        dates = status.get('loose') or status
+        if title and title_early(title, dates) == 'skip':
+            moved[i] = f"starts before {dates['available_text']}"
             continue
         if title and fi.degree_rules_out(title, url, status['degree']):
             moved[i] = 'graduate-only role'

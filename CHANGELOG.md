@@ -3,8 +3,8 @@
 Covers the extension and both Claude skills; lines starting with "Extension:" are about the extension. The Chrome Web Store can skip versions. Downloads: [releases](https://github.com/pqthangv/AutoInternshipClaude/releases).
 
 ## Unreleased
-- Extension: fills Paycor and ADP MyJobs forms, resume upload included.
-- Extension: no longer answers for your employers, references or a degree you aren't studying for.
+- Extension: fills Paycor and ADP MyJobs forms, and gives fewer wrong answers.
+- Extension: new setting, apply even when a job's dates don't match.
 - Checks new jobs before queueing them; two batches never share one.
 
 ## 1.2.1 - 2026-12-26

@@ -506,6 +506,43 @@ class ScreensPostings(unittest.TestCase):
                                       'and multimeters, and write Verilog for our FPGA boards.', title='Engineering Intern'), 'check')
 
 
+class AppliesDespiteDates(unittest.TestCase):
+    """The profile setting "Apply even when the dates don't match": dates are noted, everything else still counts."""
+
+    EARLY = 'The internship runs from June 1 to August 14, 2027. Python and SQL.'
+
+    def setUp(self):
+        self.off, self.on = fp.user_status(PROFILE), fp.user_status(dict(PROFILE, applyDespiteDates='yes'))
+
+    def test_a_start_before_the_student_is_free_is_only_noted(self):
+        p = posting(self.EARLY)
+        self.assertEqual((fp.screen(p, self.off)[0], fp.date_note(p, self.off)), ('skip', []))
+        self.assertEqual(fp.screen(p, self.on)[0], 'ok')
+        self.assertIn('June 1 to August 14', fp.date_note(p, self.on)[0])
+
+    def test_a_length_past_the_students_last_day_is_only_noted(self):
+        p = posting('Summer 2027 internship. You must be available for a 6 month co-op. Python and SQL.')
+        self.assertEqual(fp.screen(p, self.off)[0], 'check')
+        self.assertEqual(fp.screen(p, self.on)[0], 'ok')
+        self.assertIn('lasts 6 months', fp.date_note(p, self.on)[0])
+
+    def test_a_posting_whose_dates_fit_has_no_note(self):
+        self.assertEqual((fp.screen(posting(SUMMER), self.on)[0], fp.date_note(posting(SUMMER), self.on)), ('ok', []))
+
+    def test_work_in_the_school_year_still_counts(self):
+        self.assertEqual(fp.screen(posting('The internship runs from January 11 to June 25, 2027. Python and SQL.'), self.on)[0], 'skip')
+        self.assertNotEqual(fp.screen(posting('This is a part-time role, 15 hours per week during the academic year. Python.'), self.on)[0], 'ok')
+
+    def test_citizenship_and_degree_still_count(self):
+        for line in (' Applicants must be U.S. citizens.', ' Currently pursuing a PhD in Statistics.'):
+            self.assertEqual(fp.screen(posting(self.EARLY + line), self.on)[0], 'skip', line)
+
+    def test_a_title_or_link_with_early_months_goes_the_same_way(self):
+        url = 'https://northwind.wd5.myworkdayjobs.com/External/job/Springfield/Data-Science-Intern--May-to-August-_R1'
+        self.assertEqual(fp.link_screen(url, self.off, 'Summer 2027', 'Data Science Intern')[0], 'skip')
+        self.assertIsNone(fp.link_screen(url, self.on, 'Summer 2027', 'Data Science Intern'))
+
+
 class ReadsRolesAndDegrees(unittest.TestCase):
     def test_degree_levels(self):
         self.assertEqual(fi.degree_level('Bachelor of Science'), "Bachelor's")
@@ -603,6 +640,17 @@ class AddsNewPostings(FakesSites):
             self.assertIn(f'jobs/{n} ', above)
         self.assertRegex(below, r'jobs/2 .*\| skipped: U\.S\. citizenship required')
         self.assertRegex(below, r'jobs/3 .*\| skipped: posting closed')
+
+    def test_a_job_with_other_dates_is_added_when_the_user_applies_despite_them(self):
+        early = self.page(1, AppliesDespiteDates.EARLY)
+        for setting, added in (('', 0), ('yes', 1)):
+            (self.folder / 'profile.json').write_text(json.dumps(dict(PROFILE, applyDespiteDates=setting)), encoding='utf-8')
+            self.jobs.write_text('', encoding='utf-8')
+            out, _ = self.run_append((fi.SOURCE, 200, [listing(1)], None), early)
+            self.assertEqual(out['added_to_jobs_txt'], added, setting)
+            fi.unlock_queue()
+            for f in self.temp.glob('*.json'):  # the next run downloads the list again
+                f.unlink()
 
     def test_nothing_is_added_without_simplifyjobs(self):
         self.jobs.write_text('https://careers.example.com/jobs/9  # Contoso | Data Intern\n', encoding='utf-8')

@@ -23,6 +23,8 @@ const AutoInternship = (() => {
       // For Claude's batch runs: the kinds of role to apply to ("software, data"), companies to pass over, and
       // application sites to pass over (ones you can't sign in to), each a comma-separated list. Empty means no limit.
       roleTypes: '', skipCompanies: '', skipSites: '',
+      // 'yes': also apply when a job's dates don't fit availableFrom and availableUntil. Empty skips those jobs.
+      applyDespiteDates: '',
     };
   }
 

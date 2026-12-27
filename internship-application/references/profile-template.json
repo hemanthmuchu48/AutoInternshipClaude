@@ -53,5 +53,6 @@
   "extraRules": "",
   "roleTypes": "",
   "skipCompanies": "",
-  "skipSites": ""
+  "skipSites": "",
+  "applyDespiteDates": ""
 }
