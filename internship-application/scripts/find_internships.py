@@ -41,20 +41,29 @@ Filters (all optional; without them, sensible defaults come from profile.json in
   --append                    add the results to jobs.txt (above any "# done" line), one link per line with a note
   --include-abroad            keep listings outside the U.S. (a U.S. profile drops them: the user's call, 2026-11-08)
 
+SimplifyJobs is the only list that says a job is closed, for graduate students only or for another term, so without it
+--append adds nothing (see COPY_DAYS). After adding, --append reads the new postings (read_new) and moves the ones that are
+closed or rule the user out below "# done", with the reason.
+
 Skips LinkedIn links (LinkedIn prohibits automated tools) and listings that are closed, already in tracker.xlsx (same
 link, job ID, or company and role) or already in jobs.txt, and other links to a role already applied to or queued
 (same company, title without its term or requisition number, and city).
-Prints one JSON object with the counts and the newest SHOW results (`listings`); --append queues all of them. Exit codes: 0 ok, 1 bad input, 6 couldn't download any list (network). When only some lists
-download, the others still give results and `sources_failed` names the missing ones.
+Prints one JSON object with the counts and the newest SHOW results (`listings`); --append queues all of them. Exit codes: 0 ok, 1 bad input, 6 couldn't download any list (network), or SimplifyJobs' for
+--append and --sort. When another list fails, the rest still give results and `sources_failed` names the missing ones.
 """
 import argparse
+import collections
+import concurrent.futures
 import datetime as dt
+import hashlib
 import html
+import http.client
 import json
 import os
 import re
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -452,7 +461,8 @@ def profile_term(profile):
 def load_profile(folder):
     p = os.path.join(folder, 'profile.json')
     try:
-        return json.load(open(p, encoding='utf-8'))
+        with open(p, encoding='utf-8') as f:
+            return json.load(f)
     except (OSError, ValueError):
         return {}
 
@@ -544,19 +554,26 @@ def tracker_index(folder):
     import tracker  # prints its own error and exits when openpyxl is missing
     tracker.lock_tracker(path)  # never read the workbook halfway through another call's save
     _, ws, _ = tracker.open_book(path)
-    for row in tracker.rows(ws):
-        row = tracker.read_links(ws, row)
+    found = [tracker.read_links(ws, row) for row in tracker.rows(ws)]
+    os.close(tracker._lock_fd)  # only read here, and a search goes on for a minute or more: let other calls save
+    tracker._lock_fd = None
+    for row in found:
         for k in posting_keys(row['posting_url'], row['company']) | {name_key(row['company'], row['role'])}:
             if k:
                 tracked.setdefault(k, row)
     return tracked
 
 
+def read_lines(path):
+    with open(path, encoding='utf-8-sig') as f:
+        return f.read().splitlines()
+
+
 def jobs_keys(path):
     """posting_keys of every link in jobs.txt, queued or done, and its lines."""
     if not os.path.exists(path):
         return set(), []
-    lines = open(path, encoding='utf-8').read().splitlines()
+    lines = read_lines(path)
     keys = set()
     for l in lines:
         m = re.search(r'https?://\S+', l)
@@ -624,6 +641,10 @@ def posting_keys(url, company=None):
         s = re.search(r'^/[^/]+/(\d{6,})', path)  # /<Company>/<posting id>[-slug]
         if s:
             keys.add('smartrecruiters:' + s.group(1))
+    if host == 'recruitingbypaycor.com':  # the posting and its form are two pages with the same ids
+        p = re.search(r'(?:^|&)id=([0-9a-f]{32})(?:&|$)', query)
+        if p:
+            keys.add('paycor:' + p.group(1))
     icims = host.endswith('icims.com') or host.endswith('jibeapply.com') or re.search(r'(?:^|&)icims=1', query)
     j = re.search(r'/jobs/(\d+)', path) if icims else None
     if j:
@@ -884,6 +905,52 @@ def sort_queue(lines, recent):
     return queue + (['', '# done'] + lines[done_at + 1:] if done_at < len(lines) else [])
 
 
+QUEUE_WAIT = 45  # seconds; a pick of ten takes about a minute, and a call that waits longer than this can be cut off
+_queue_fd = None  # closing it releases the lock
+
+
+def lock_queue(path):
+    """Wait until no other call is choosing from or rewriting this jobs.txt, then hold it until unlock_queue() or this process
+    exits. False when another one still has it after QUEUE_WAIT seconds.
+
+    The user sometimes runs two batches at once. On 2026-12-26 both read the queue before either had marked its picks, and both
+    took the same two postings: a pick reads jobs.txt, spends a minute on the sites, and only then writes its marks. An OS lock
+    in the temp folder, like tracker.py's (lock_tracker), so nothing is left behind after a crash.
+    """
+    global _queue_fd
+    if _queue_fd is not None:
+        return True
+    key = hashlib.sha1(os.path.normcase(os.path.realpath(path)).encode('utf-8')).hexdigest()[:16]
+    fd = os.open(os.path.join(tempfile.gettempdir(), f'internship-queue-{key}.lock'), os.O_RDWR | os.O_CREAT, 0o666)
+    deadline = time.monotonic() + QUEUE_WAIT
+    while True:
+        try:
+            if os.name == 'nt':
+                import msvcrt
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            _queue_fd = fd
+            return True
+        except OSError:
+            if time.monotonic() > deadline:
+                os.close(fd)
+                return False
+            time.sleep(0.2)
+
+
+def unlock_queue():
+    global _queue_fd
+    if _queue_fd is not None:
+        os.close(_queue_fd)
+        _queue_fd = None
+
+
+BUSY = {'ok': False, 'busy': True, 'error': 'Another batch is choosing from this jobs.txt right now. Nothing was changed: run the same command again.'}
+
+
 def write_lines(path, lines):
     with open(path, 'w', encoding='utf-8') as f:  # rewrites jobs.txt in place; nothing is deleted
         f.write('\n'.join(lines) + '\n')
@@ -915,9 +982,11 @@ def tidy(folder):
     jobs_path = os.path.join(folder, 'jobs.txt')
     if not os.path.exists(jobs_path):
         out({'ok': False, 'error': f'no jobs.txt in {folder}'}, 1)
+    if not lock_queue(jobs_path):  # before the tracker's lock, which a pick also needs
+        out(BUSY, 1)
     tracked = tracker_index(folder)
 
-    lines = open(jobs_path, encoding='utf-8').read().splitlines()
+    lines = read_lines(jobs_path)
     done_at = next((i for i, l in enumerate(lines) if l.strip().lower() == '# done'), len(lines))
     keep, moved, seen = [], [], set()
     profile = load_profile(folder)
@@ -987,42 +1056,124 @@ def tidy(folder):
             'moved': shown + ([f'... {len(moved) - 10} more'] if len(moved) > 10 else [])}
 
 
+# GitHub's file server answers 503 ("Backend.max_conn reached") now and then, for seconds or for minutes. On 2026-12-24 and
+# twice on 2026-12-27 SimplifyJobs' list failed that way and the others didn't, and --append queued what they had without it:
+# 207, 141 and 223 jobs, against 65 for the last one with the list. 52 of the 223 were closed and 14 for graduate students
+# only, and by that evening 163 of the queue's 188 waiting jobs came from two such runs. So: four tries, then the last copy
+# if it's under COPY_DAYS old, and without either nothing is added.
+RETRY_AFTER = (3, 8, 15)  # seconds before each further try; the lists are downloaded side by side
+COPY_DAYS = 7
+
+
 def download(url, cache_name):
-    """The file's bytes, from a copy in the temp folder when it's under 3 hours old."""
+    """(the file's bytes, None), or (an older copy's bytes, its date) when the site doesn't answer. A copy in the temp folder
+    under 3 hours old saves the download."""
     cache = os.path.join(tempfile.gettempdir(), cache_name)
-    if os.path.exists(cache) and (dt.datetime.now().timestamp() - os.path.getmtime(cache)) < 3 * 3600:
-        return open(cache, 'rb').read()
+    age = time.time() - os.path.getmtime(cache) if os.path.exists(cache) else None
+
+    def saved():
+        with open(cache, 'rb') as f:
+            return f.read()
+    if age is not None and age < 3 * 3600:
+        return saved(), None
     req = urllib.request.Request(url, headers={'User-Agent': 'internship-application-skill'})
-    with urllib.request.urlopen(req, timeout=60) as r:
-        data = r.read()
-    open(cache, 'wb').write(data)  # temp folder only
-    return data
+    for wait in RETRY_AFTER + (None,):
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                data = r.read()
+            with open(cache, 'wb') as f:  # temp folder only
+                f.write(data)
+            return data, None
+        except (OSError, http.client.HTTPException) as e:  # URLError and HTTPError are OSErrors
+            error = e
+            # not found, or a network that doesn't allow the site: another try gets the same answer
+            if wait is None or getattr(e, 'code', 0) in (403, 404, 410) or 'tunnel connection failed' in str(e).lower():
+                break
+            time.sleep(wait)
+    if age is not None and age < COPY_DAYS * 86400:
+        return saved(), dt.date.fromtimestamp(os.path.getmtime(cache)).isoformat()
+    raise error
 
 
 def fetch():
-    """(SimplifyJobs listings, speedyapply rows, vanshb03 rows, the lists that failed). Exits only when every list
-    failed."""
-    failed, simplify, speedy, vansh = [], [], [], []
-    try:
-        simplify = json.loads(download(SOURCE, SIMPLIFY_CACHE))
-    except Exception as e:
-        failed.append({'source': REPO, 'error': str(e)})
-    for src in SPEEDY:
+    """(SimplifyJobs listings, speedyapply rows, vanshb03 rows, the lists that failed, the lists read from an older copy).
+    Exits only when every list failed."""
+    jobs = [('simplify', REPO, SOURCE, SIMPLIFY_CACHE, json.loads)]
+    jobs += [('speedy', s['repo'], s['url'], s['cache'], lambda data, s=s: speedy_rows(data.decode('utf-8', 'replace'), s)) for s in SPEEDY]
+    jobs += [('vansh', VANSH['repo'], VANSH['url'], VANSH['cache'], lambda data: vansh_rows(json.loads(data)))]
+
+    def load(job):
+        _, _, url, cache, read = job
         try:
-            rows = speedy_rows(download(src['url'], src['cache']).decode('utf-8', 'replace'), src)
-            if not rows:
-                raise ValueError('no table rows found (the page layout may have changed)')
-            speedy += rows
+            data, copy = download(url, cache)
+            return read(data) or None, copy, 'no jobs found in it (its layout may have changed)'
         except Exception as e:
-            failed.append({'source': src['repo'], 'error': str(e)})
-    try:
-        vansh = vansh_rows(json.loads(download(VANSH['url'], VANSH['cache'])))
-    except Exception as e:
-        failed.append({'source': VANSH['repo'], 'error': str(e)})
+            return None, None, str(e)
+
+    got, failed, old = {'simplify': [], 'speedy': [], 'vansh': []}, [], []
+    with concurrent.futures.ThreadPoolExecutor(len(jobs)) as pool:
+        for (kind, repo, *_), (rows, copy, error) in zip(jobs, pool.map(load, jobs)):
+            if rows is None:
+                failed.append({'source': repo, 'error': error})
+                continue
+            got[kind] += rows
+            if copy:
+                old.append({'source': repo, 'copy_from': copy})
+    simplify, speedy, vansh = got['simplify'], got['speedy'], got['vansh']
     if not simplify and not speedy and not vansh:
         out({'ok': False, 'code': 'NETWORK', 'error': 'Could not download any job list: ' + '; '.join(f"{f['source']}: {f['error']}" for f in failed),
              'hint': f'Allow raw.githubusercontent.com in network settings, or open {REPO} in the browser and read the table there.'}, 6)
-    return simplify, speedy, vansh, failed
+    return simplify, speedy, vansh, failed, old
+
+
+def need_simplify(simplify, failed):
+    """Stop before a change to jobs.txt that would go wrong without SimplifyJobs' list (its fame levels count its listings)."""
+    if not simplify:
+        out({'ok': False, 'code': 'SIMPLIFYJOBS_DOWN', 'sources_failed': failed,
+             'error': "SimplifyJobs' list didn't download. It's the only one that says which jobs are closed, for graduate students "
+                      'only or for another term, so nothing was added or changed.',
+             'hint': 'Run the same command again in a few minutes.'}, 6)
+
+
+READERS = 12  # sites read side by side; each still gets at most one request a second (fetch_posting.py's get)
+READ_BY = 105  # seconds after the start: a shell call is often cut off at 2 minutes
+
+
+def read_new(listings, profile, tracked, term, wanted, until):
+    """Read the postings of new listings, best-known companies first as given, until the time `until`: {link: (read or not, why
+    it goes below '# done' or None)}. The lists know little about a posting: with every list working, 13 of 65 new jobs on
+    2026-12-27 still ruled the user out, most by asking for citizenship. The rest wait for the pick, which reads them too."""
+    sys.modules.setdefault('find_internships', sys.modules[__name__])  # run as a script: fetch_posting must share this queue lock
+    import fetch_posting
+    status = fetch_posting.user_status(profile)
+    rows = list({id(r): r for r in tracked.values()}.values())
+    sites = {}
+    for l in listings:
+        sites.setdefault(urllib.parse.urlparse(l['url']).netloc.lower(), []).append(l)
+    waiting, done = collections.deque(sites.values()), {}
+
+    def work():
+        while waiting:
+            try:
+                same_site = waiting.popleft()
+            except IndexError:  # another reader took the last one
+                return
+            for l in same_site:
+                if time.monotonic() > until:
+                    return
+                try:
+                    item, p = fetch_posting.fetch_item(0, l['url'], None, status, rows, set(), l['company'])
+                    why = fetch_posting.ruled_out(item, p, l['url'], l['role'], status, term, wanted)
+                    done[l['url']] = bool(item.get('ok') or item.get('closed')), why
+                except Exception:  # an odd page must not stop the others; the pick reads it again
+                    done[l['url']] = False, None
+
+    readers = [threading.Thread(target=work, daemon=True) for _ in range(min(READERS, len(sites)))]
+    for t in readers:
+        t.start()
+    for t in readers:
+        t.join(max(0, until - time.monotonic()))
+    return dict(done)
 
 
 KIND_CATEGORY = {'software': 'Software', 'data': 'AI/ML/Data', 'hardware': 'Hardware', 'product': 'Product', 'quant': 'Quant'}
@@ -1112,6 +1263,7 @@ def speedy_rows(md, src):
 
 
 def main():
+    started = time.monotonic()
     ap = argparse.ArgumentParser()
     ap.add_argument('--folder', default='.')
     ap.add_argument('--term')
@@ -1137,10 +1289,13 @@ def main():
         jobs_path = os.path.join(folder, 'jobs.txt')
         if not os.path.exists(jobs_path):
             out({'ok': False, 'error': f'no jobs.txt in {folder}'}, 1)
-        simplify, speedy, _, failed = fetch()
+        simplify, speedy, _, failed, _ = fetch()
+        need_simplify(simplify, failed)
         table = fame_table(simplify, speedy)
-        tracked = tracker_index(folder)  # after the downloads (it holds the tracker's lock until exit)
-        lines = open(jobs_path, encoding='utf-8').read().splitlines()
+        if not lock_queue(jobs_path):
+            out(BUSY, 1)
+        tracked = tracker_index(folder)
+        lines = read_lines(jobs_path)
         done_at = next((i for i, l in enumerate(lines) if l.strip().lower() == '# done'), len(lines))
         tagged = [retag(l, table) for l in lines[:done_at]] + lines[done_at:]
         merged = sort_queue(tagged, recent_counts(tracked))
@@ -1179,7 +1334,9 @@ def main():
             out({'ok': False, 'error': f'unknown category: {c}', 'categories': ['software', 'data', 'hardware', 'product', 'quant']}, 1)
         cats |= CATEGORIES[key]
 
-    simplify, speedy, vansh, failed = fetch()
+    simplify, speedy, vansh, failed, old = fetch()
+    if a.append:
+        need_simplify(simplify, failed)
     wanted, skips, sites = wanted_roles(profile), skip_names(profile), skip_sites(profile)
     # A job on both lists is taken from SimplifyJobs. A closed SimplifyJobs entry matches only by link or job ID:
     # by company and title, an old closed posting would hide this year's open one.
@@ -1237,7 +1394,7 @@ def main():
             na['left_out'] += 1
 
     cutoff = (dt.datetime.now() - dt.timedelta(days=a.days)).timestamp() if a.days else None
-    tracked = tracker_index(folder)  # after the downloads: it holds the tracker's lock until this process exits
+    tracked = tracker_index(folder)
     jobs_path = os.path.join(folder, 'jobs.txt')
     queued, lines = jobs_keys(jobs_path)
     # Roles to leave out under another link: applied to (tracker rows not Skipped), or waiting in the queue above
@@ -1367,8 +1524,13 @@ def main():
         'url': x.get('url'), 'source': x['source'] if str(x.get('source') or '').startswith(('speedyapply', VANSH['name'])) else 'SimplifyJobs',
     } for x in results]
 
-    added, order = 0, {}
+    added, order, ruled = 0, {}, {}
     if a.append and listings:
+        if not lock_queue(jobs_path):
+            out(BUSY, 1)
+        # jobs.txt as it is now: looking up the links above takes a while, and a batch may have marked its picks since.
+        now_queued, lines = jobs_keys(jobs_path)
+        listings = [l for l in listings if not posting_keys(l['url'], l['company']) & (now_queued - queued)]
         new_lines = [f"{l['url']}  # {l['company']} | {l['role']} | {', '.join(l['locations'][:3])} | posted {l['posted']}"
                      for l in listings]
         done_at = next((i for i, l in enumerate(lines) if l.strip().lower() == '# done'), len(lines))
@@ -1380,10 +1542,24 @@ def main():
         pending = [retag(l, table) for l in pending + new_lines]
         merged = sort_queue(pending + ([''] if rest else []) + rest, recent_counts(tracked))
         write_lines(jobs_path, merged)
-        added, order = len(new_lines), sort_summary(merged)
+        unlock_queue()  # a batch may pick while the new postings are read
+        place = {line.split()[0]: i for i, line in enumerate(merged) if line.strip()}
+        seen_now = read_new(sorted(listings, key=lambda l: place.get(l['url'], len(merged))), profile, tracked, term, wanted,
+                            max(started + READ_BY, time.monotonic() + 15))
+        ruled = {url: why for url, (_, why) in seen_now.items() if why}
+        order = {'read': sum(1 for was_read, _ in seen_now.values() if was_read)}
+        order['not_read'] = len(new_lines) - order['read']
+        import fetch_posting
+        if ruled and fetch_posting.move_skips(jobs_path, ruled) is None:
+            ruled, order['queue_note'] = {}, 'Another batch was using jobs.txt, so new jobs that rule the user out are still in the queue.'
+        order['ruled_out'] = dict(collections.Counter(ruled.values()).most_common())
+        listings = [l for l in listings if l['url'] not in ruled]
+        added = len(listings)
+        order.update(sort_summary(read_lines(jobs_path)))
 
     down = {f['source'] for f in failed}
     out({'ok': True, 'sources': [r for r in [REPO] + [s['repo'] for s in SPEEDY] + [VANSH['repo']] if r not in down], 'sources_failed': failed,
+         **({'sources_from_older_copy': old} if old else {}),
          'speedyapply': counted, 'vanshb03': vansh_count, 'simplifyjobs_na_terms': na, 'term': term, 'filters': {
         'categories': a.category, 'locations': a.location, 'keywords': a.keyword, 'exclude_keywords': a.exclude_keyword,
         'degree': degree, 'drop_no_sponsorship_postings': drop_no_sponsor,

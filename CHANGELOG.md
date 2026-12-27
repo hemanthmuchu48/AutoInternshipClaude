@@ -5,6 +5,7 @@ Covers the extension and both Claude skills; lines starting with "Extension:" ar
 ## Unreleased
 - Extension: fills Paycor and ADP MyJobs forms, resume upload included.
 - Extension: no longer answers for your employers, references or a degree you aren't studying for.
+- Checks new jobs before queueing them; two batches never share one.
 
 ## 1.2.1 - 2026-12-26
 - Extension: fills ADP, IBM, Siemens, Millennium, isolved Hire, TriNet Hire and ClearCompany forms.
