@@ -131,8 +131,8 @@ class FakeSites:
         raise self.error(url, 404, b'<html>Not found</html>')
 
 
-def job_page(extra=''):
-    return f'<html><head><script type="application/ld+json">{json.dumps(job())}</script></head><body>{extra}</body></html>'
+def job_page(extra='', **j):
+    return f'<html><head><script type="application/ld+json">{json.dumps(job(**j))}</script></head><body>{extra}</body></html>'
 
 
 EIGHTFOLD = 'https://northwind.eightfold.ai'
@@ -624,8 +624,7 @@ class AddsNewPostings(FakesSites):
         return above, below
 
     def page(self, n, description, title='Software Engineering Intern'):
-        body = f'<html><head><script type="application/ld+json">{json.dumps(job(title, description))}</script></head></html>'
-        return f'https://careers.example.com/jobs/{n}', 200, body, None
+        return f'https://careers.example.com/jobs/{n}', 200, job_page(title=title, description=description), None
 
     def test_a_new_posting_that_rules_the_user_out_goes_below_done(self):
         self.jobs.write_text('# done\n', encoding='utf-8')
@@ -648,6 +647,7 @@ class AddsNewPostings(FakesSites):
             self.jobs.write_text('', encoding='utf-8')
             out, _ = self.run_append((fi.SOURCE, 200, [listing(1)], None), early)
             self.assertEqual(out['added_to_jobs_txt'], added, setting)
+            self.assertEqual(self.queue()[0].count("| dates don't match"), added)
             fi.unlock_queue()
             for f in self.temp.glob('*.json'):  # the next run downloads the list again
                 f.unlink()
@@ -683,6 +683,61 @@ import find_internships as fi
 print(fi.lock_queue(sys.argv[2]), flush=True)
 sys.stdin.read()
 """
+
+
+class PutsOtherDatesLast(FakesSites):
+    """Jobs whose dates don't fit (applyDespiteDates) wait behind every job whose dates do."""
+
+    def setUp(self):
+        super().setUp()
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.addCleanup(fi.unlock_queue)
+        self.jobs = Path(self.dir.name, 'jobs.txt')
+        self.profile = dict(PROFILE, applyDespiteDates='yes')
+        Path(self.dir.name, 'profile.json').write_text(json.dumps(self.profile), encoding='utf-8')
+
+    def line(self, n, company, role='Software Engineer Intern', tags='| fame 4'):
+        return f'https://careers.example.com/jobs/{n}  # {company} | {role} | Springfield, IL | posted 2026-12-0{n} {tags}'
+
+    def links(self):
+        return [l.split()[0][-1] for l in self.jobs.read_text(encoding='utf-8').split('# done')[0].splitlines() if l.strip()]
+
+    def test_the_queue_sorts_them_last_and_by_fame(self):
+        off = "| fame {} | dates don't match"
+        lines = [self.line(1, 'Contoso', tags=off.format(4)), self.line(2, 'Fabrikam', tags=off.format(1)), self.line(3, 'Northwind', tags='| fame 4'),
+                 self.line(4, 'Adatum', tags='| fame 2')]
+        self.assertEqual([l.split()[0][-1] for l in fi.sort_queue(lines, {})], ['4', '3', '2', '1'])
+
+    def test_a_job_skipped_for_its_dates_once_stays_in_the_queue(self):
+        rows = [{'id': f'A{n}', 'company': c, 'role': 'Software Engineer Intern', 'status': status, 'location': '', 'date_added': '2026-11-01',
+                 'posting_url': f'https://careers.example.com/jobs/{n}'} for n, c, status in ((1, 'Contoso', 'Skipped'), (2, 'Fabrikam', 'Skipped'), (3, 'Adatum', 'Submitted'))]
+        tag = "| fame 4 | dates don't match"
+        self.jobs.write_text('\n'.join([self.line(1, 'Contoso'), self.line(2, 'Fabrikam', tags=tag), self.line(3, 'Adatum', tags=tag)]) + '\n', encoding='utf-8')
+        with mock.patch.object(fi, 'cached_categories', dict), \
+                mock.patch.object(fi, 'tracker_index', lambda folder: {k: r for r in rows for k in fi.posting_keys(r['posting_url'])}):
+            fi.tidy(self.dir.name)
+        self.assertEqual(self.links(), ['2'])
+
+    def test_a_batch_takes_them_only_when_the_others_run_out(self):
+        pages = {1: AppliesDespiteDates.EARLY, 2: SUMMER, 3: SUMMER, 4: AppliesDespiteDates.EARLY}
+        for asked, taken in ((2, ['2', '3']), (4, ['2', '3', '1', '4'])):
+            with self.subTest(asked=asked):
+                names = {1: 'Contoso', 2: 'Fabrikam', 3: 'Adatum', 4: 'Tailspin'}
+                self.jobs.write_text('\n'.join(self.line(n, c) for n, c in names.items()) + '\n', encoding='utf-8')
+                self.sites(*((f'https://careers.example.com/jobs/{n}', 200,
+                              job_page(description=d, hiringOrganization={'@type': 'Organization', 'name': names[n]}), None) for n, d in pages.items()))
+                args = mock.Mock(jobs=str(self.jobs), pick=asked, out_dir=str(Path(self.dir.name, f'out{asked}')), refill=False,
+                                 profile=str(Path(self.dir.name, 'profile.json')))
+                said = io.StringIO()
+                with mock.patch('sys.stdout', said):
+                    fp.pick_batch(args, fp.user_status(self.profile), [], None)
+                out = json.loads(said.getvalue())
+                self.assertEqual([p['url'][-1] for p in out['picks']], taken)
+                self.assertEqual(sum("dates don't match" in s for s in out['summary']), len(taken) - 2)
+                marked = [l.split()[0][-1] for l in self.jobs.read_text(encoding='utf-8').splitlines() if fi.dates_off(l)]
+                self.assertEqual(marked, ['1'] if asked == 2 else ['1', '4'])
+                self.assertEqual(out['fetched'], 3 if asked == 2 else 4)  # each read once
 
 
 class SharesTheQueue(unittest.TestCase):

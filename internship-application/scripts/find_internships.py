@@ -43,7 +43,8 @@ Filters (all optional; without them, sensible defaults come from profile.json in
 
 SimplifyJobs is the only list that says a job is closed, for graduate students only or for another term, so without it
 --append adds nothing (see COPY_DAYS). After adding, --append reads the new postings (read_new) and moves the ones that are
-closed or rule the user out below "# done", with the reason.
+closed or rule the user out below "# done", with the reason. With the profile's applyDespiteDates, a job whose dates don't
+fit stays, marked "dates don't match", and waits behind every job whose dates do.
 
 Skips LinkedIn links (LinkedIn prohibits automated tools) and listings that are closed, already in tracker.xlsx (same
 link, job ID, or company and role) or already in jobs.txt, and other links to a role already applied to or queued
@@ -397,7 +398,8 @@ def cached_categories():
     --tidy stays offline; {} when there is none. Categories rarely change, and listing_fits() uses them only for
     titles that name no kind of role."""
     try:
-        listings = json.load(open(os.path.join(tempfile.gettempdir(), SIMPLIFY_CACHE), encoding='utf-8'))
+        with open(os.path.join(tempfile.gettempdir(), SIMPLIFY_CACHE), encoding='utf-8') as f:
+            listings = json.load(f)
     except (OSError, ValueError):
         return {}
     out = {}
@@ -756,7 +758,11 @@ def applied_roles(rows):
     """role_index of the tracker rows the user applied to or is applying to. Skipped rows don't count: a closed
     posting's twin is worth a try."""
     return role_index(role_posting(r.get('company'), [r.get('role')], r.get('location'), r.get('posting_url'), r)
-                      for r in rows if str(r.get('status') or '').strip().lower() != 'skipped')
+                      for r in rows if not was_skipped(r))
+
+
+def was_skipped(row):
+    return str(row.get('status') or '').strip().lower() == 'skipped'
 
 
 def note_parts(line):
@@ -834,6 +840,18 @@ def queue_line(line):
     return parts[0], posted, int(tag.group(1)) if tag else None
 
 
+DATES_OFF = "dates don't match"  # a queue note's mark for a job whose dates don't fit the user's (applyDespiteDates)
+
+
+def dates_off(line):
+    return DATES_OFF in [x.strip().lower() for x in line.split('|')[1:]]
+
+
+def mark_dates(line):
+    """The line marked so that it waits behind the jobs whose dates fit. A line without a note is left as it is."""
+    return f'{line.rstrip()} | {DATES_OFF}' if queue_line(line) and not dates_off(line) else line
+
+
 def with_fame(line, level):
     """The line with its note's fame tag set to `level`."""
     return FAME_TAG.sub('', line).rstrip() + f' | fame {level}' if level and queue_line(line) else line
@@ -876,6 +894,8 @@ def sort_queue(lines, recent):
     company only keeps as many places at the top as that limit leaves; its other lines follow every company's
     first ones. Without that, a batch fetching the top of the queue got lines it then had to hold (simulated:
     a third batch of six picked nothing). Ties go by link, so sorting twice changes nothing.
+
+    Jobs marked DATES_OFF come after all of that, in the same order among themselves (the user's call, 2026-12-27).
     """
     done_at = next((i for i, l in enumerate(lines) if l.strip().lower() == '# done'), len(lines))
     top, items = [], []
@@ -886,22 +906,24 @@ def sort_queue(lines, recent):
                           'url': re.search(r'https?://\S+', line).group(0)})
         elif line.strip():
             top.append(line)
-    ranked = []
-    for level in sorted({i['level'] for i in items}):
-        groups = {}
-        for i in sorted((i for i in items if i['level'] == level), key=lambda i: i['url']):
-            groups.setdefault(i['company'] or i['url'], []).append(i)
-        for g in groups.values():
-            g.sort(key=lambda i: i['posted'], reverse=True)  # stable: equal dates keep link order
-        order = sorted(sorted(groups), key=lambda k: groups[k][0]['posted'], reverse=True)
-        for r in range(max((len(g) for g in groups.values()), default=0)):
-            ranked += [groups[k][r] for k in order if len(groups[k]) > r]
-    first, rest, seen = [], [], {}
-    for i in ranked:
-        k = i['company'] or i['url']
-        (first if seen.get(k, 0) < max(0, 2 - recent.get(i['company'], 0)) else rest).append(i)
-        seen[k] = seen.get(k, 0) + 1
-    queue = top + [i['line'] for i in first + rest]
+    seen, queue = {}, top
+    for off in (False, True):
+        part, ranked = [i for i in items if dates_off(i['line']) == off], []
+        for level in sorted({i['level'] for i in part}):
+            groups = {}
+            for i in sorted((i for i in part if i['level'] == level), key=lambda i: i['url']):
+                groups.setdefault(i['company'] or i['url'], []).append(i)
+            for g in groups.values():
+                g.sort(key=lambda i: i['posted'], reverse=True)  # stable: equal dates keep link order
+            order = sorted(sorted(groups), key=lambda k: groups[k][0]['posted'], reverse=True)
+            for r in range(max((len(g) for g in groups.values()), default=0)):
+                ranked += [groups[k][r] for k in order if len(groups[k]) > r]
+        first, rest = [], []
+        for i in ranked:
+            k = i['company'] or i['url']
+            (first if seen.get(k, 0) < max(0, 2 - recent.get(i['company'], 0)) else rest).append(i)
+            seen[k] = seen.get(k, 0) + 1
+        queue = queue + [i['line'] for i in first + rest]
     return queue + (['', '# done'] + lines[done_at + 1:] if done_at < len(lines) else [])
 
 
@@ -964,7 +986,8 @@ def sort_summary(lines):
         if q:
             levels[f'fame {q[2]}' if q[2] else 'no tag'] = levels.get(f'fame {q[2]}' if q[2] else 'no tag', 0) + 1
     top = [re.sub(r'\s+', ' ', l.split('#', 1)[1])[:90] for l in lines[:done_at] if queue_line(l)][:8]
-    return {'queued_by_fame': dict(sorted(levels.items())), 'top_of_queue': top}
+    last = sum(map(dates_off, lines[:done_at]))
+    return {'queued_by_fame': dict(sorted(levels.items())), **({'dates_dont_match': last} if last else {}), 'top_of_queue': top}
 
 
 def tidy(folder):
@@ -972,7 +995,8 @@ def tidy(folder):
 
     The top of the queue goes stale when a run forgets to move what it processed, and each batch then re-checked
     every pick against tracker.xlsx with one-off scripts. Matching uses the link, its job ID, and the company and
-    role from the line's note (any status counts, Skipped included), then same_role() against the rows not Skipped
+    role from the line's note (any status counts, Skipped included, except for a line marked DATES_OFF: it was skipped
+    for its dates once, which no longer counts), then same_role() against the rows not Skipped
     (another requisition of a role already applied to). Lines whose title isn't a kind of role
     profile.json's roleTypes asks for (listing_fits, with the categories of SimplifyJobs' last download), or names
     another term ("Spring 2027 Co-op"), go too; batches had done that
@@ -1008,7 +1032,7 @@ def tidy(folder):
         # duplicates only by link or job ID: one title is often posted separately per city (Chicago, London), and
         # when one of two same-city copies closes the other is still worth having (the picker takes one at a time).
         named = {name_key(parts[0], parts[1])} - {None} if len(parts) > 1 else set()
-        hit = next((tracked[k] for k in links | named if k in tracked), None)
+        hit = next((tracked[k] for k in links | named if k in tracked and not (dates_off(line) and was_skipped(tracked[k]))), None)
         q = note_parts(line)
         twin = find_same_role(role_posting(q[1], [q[2]], q[3], q[0]), applied) if q and q[2] else None
         if hit:
@@ -1141,7 +1165,7 @@ READ_BY = 105  # seconds after the start: a shell call is often cut off at 2 min
 
 def read_new(listings, profile, tracked, term, wanted, until):
     """Read the postings of new listings, best-known companies first as given, until the time `until`: {link: (read or not, why
-    it goes below '# done' or None)}. The lists know little about a posting: with every list working, 13 of 65 new jobs on
+    it goes below '# done' or None, whether its dates don't fit)}. The lists know little about a posting: with every list working, 13 of 65 new jobs on
     2026-12-27 still ruled the user out, most by asking for citizenship. The rest wait for the pick, which reads them too."""
     sys.modules.setdefault('find_internships', sys.modules[__name__])  # run as a script: fetch_posting must share this queue lock
     import fetch_posting
@@ -1164,9 +1188,9 @@ def read_new(listings, profile, tracked, term, wanted, until):
                 try:
                     item, p = fetch_posting.fetch_item(0, l['url'], None, status, rows, set(), l['company'])
                     why = fetch_posting.ruled_out(item, p, l['url'], l['role'], status, term, wanted)
-                    done[l['url']] = bool(item.get('ok') or item.get('closed')), why
+                    done[l['url']] = bool(item.get('ok') or item.get('closed')), why, bool(item.get('dates_dont_match'))
                 except Exception:  # an odd page must not stop the others; the pick reads it again
-                    done[l['url']] = False, None
+                    done[l['url']] = False, None, False
 
     readers = [threading.Thread(target=work, daemon=True) for _ in range(min(READERS, len(sites)))]
     for t in readers:
@@ -1546,12 +1570,17 @@ def main():
         place = {line.split()[0]: i for i, line in enumerate(merged) if line.strip()}
         seen_now = read_new(sorted(listings, key=lambda l: place.get(l['url'], len(merged))), profile, tracked, term, wanted,
                             max(started + READ_BY, time.monotonic() + 15))
-        ruled = {url: why for url, (_, why) in seen_now.items() if why}
-        order = {'read': sum(1 for was_read, _ in seen_now.values() if was_read)}
+        ruled = {url: why for url, (_, why, _) in seen_now.items() if why}
+        off = {url for url, (_, why, dates) in seen_now.items() if dates and not why}
+        order = {'read': sum(1 for was_read, *_ in seen_now.values() if was_read)}
         order['not_read'] = len(new_lines) - order['read']
         import fetch_posting
-        if ruled and fetch_posting.move_skips(jobs_path, ruled) is None:
+        if (ruled or off) and not lock_queue(jobs_path):
             ruled, order['queue_note'] = {}, 'Another batch was using jobs.txt, so new jobs that rule the user out are still in the queue.'
+        elif ruled or off:
+            fetch_posting.move_skips(jobs_path, ruled)
+            fetch_posting.write_marks(jobs_path, {}, off)
+            write_lines(jobs_path, sort_queue(read_lines(jobs_path), recent_counts(tracked)))
         order['ruled_out'] = dict(collections.Counter(ruled.values()).most_common())
         listings = [l for l in listings if l['url'] not in ruled]
         added = len(listings)

@@ -35,7 +35,7 @@ undergraduate, a set start date or work dates before availableFrom, in the text,
 months in the title, a posting the site says no longer exists), "check" for wording a person should judge (a
 minimum length longer than availableFrom to availableUntil, or work in the school year for a user free only in the
 summer, among them), else "ok", with the sentences behind it. With the profile's applyDespiteDates, dates that don't
-fit are only noted ("dates_dont_match"), unless the job starts in the school year. Sponsorship alone never skips: below
+fit are only noted ("dates_dont_match"), unless the job starts in the school year; --pick takes those jobs last. Sponsorship alone never skips: below
 senior year it doesn't stop an application (SKILL.md step 2). --move-skips (with --jobs) moves skipped lines
 below "# done" with the reason, so no batch picks them again. Batch 2026-11-08 spent $2.41 of $17.76 on four
 tailoring agents for postings that were then skipped.
@@ -62,6 +62,7 @@ Prints one JSON object with a short summary per posting. A closed posting has "c
 in need_browser. Exit codes: 0 all fetched (or closed), 2 some need the browser (see each one's "error"), 1 bad input.
 """
 import argparse
+import collections
 import datetime as dt
 import html
 import http.client
@@ -2375,13 +2376,13 @@ def summary_line(item, judge=False):
     if item.get('company') and item.get('role'):
         who += f": {item['role']}"
     notes = [n for n, on in (('closes soon', item.get('closes_soon')), ('read in the browser', not item.get('ok')),
-                             ('to judge', judge)) if on]
+                             ('to judge', judge), (fi.DATES_OFF, item.get('dates_dont_match'))) if on]
     return f"{item['order']:02d} {who}" + (f" ({', '.join(notes)})" if notes else '')
 
 
-def write_marks(path, marks):
+def write_marks(path, marks, off=()):
     """Write a pick's marks into jobs.txt. marks: line number -> (the line as the pick read it, its new mark or None, why it
-    moves below '# done' or None). They go onto the file as it is now, by link: while the pick was reading postings, another
+    moves below '# done' or None). off: links of jobs whose dates don't fit (fi.mark_dates). They go onto the file as it is now, by link: while the pick was reading postings, another
     session may have moved the links it finished, or the user added some."""
     link = lambda line: (re.match(r'\s*(https?://\S+)', line) or [None, None])[1]
     waiting = {}
@@ -2392,6 +2393,8 @@ def write_marks(path, marks):
     keep, gone = [], []
     for line in lines[:done_at]:
         u = link(line)
+        if u in off:
+            line = fi.mark_dates(line)
         if not u or not waiting.get(u):
             keep.append(line)
             continue
@@ -2462,7 +2465,8 @@ def pick_batch(a, status, rows, tracker_note):
             'batch, make a new scratch folder (with the date and time in its name) and pass its postings folder; '
             'add --refill only to refill the batch that folder belongs to.')}, ensure_ascii=False))
         return 1
-    prof = json.load(open(a.profile, encoding='utf-8-sig'))
+    with open(a.profile, encoding='utf-8-sig') as f:
+        prof = json.load(f)
     wanted, skips, term = fi.wanted_roles(prof), fi.skip_names(prof), fi.profile_term(prof)
     sites = fi.skip_sites(prof)
     today = dt.date.today()
@@ -2516,9 +2520,13 @@ def pick_batch(a, status, rows, tracker_note):
             elif site == 'icims' and ids:
                 hosts.add(ids['host'])
 
-    for i, line in enumerate(top):
-        if len(picks) >= a.pick:
-            break
+    # Jobs whose dates don't fit come last (fi.DATES_OFF). One found out only now is kept in `later` and tried again, without
+    # reading it twice, once the jobs whose dates fit are through.
+    later, off = {}, set()
+    waiting = collections.deque(sorted(range(len(top)), key=lambda i: fi.dates_off(top[i])))
+    while waiting and len(picks) < a.pick:
+        i = waiting.popleft()
+        line = top[i]
         m = re.match(r'\s*(https?://\S+)', line)
         if not m:
             continue
@@ -2578,17 +2586,29 @@ def pick_batch(a, status, rows, tracker_note):
         if host in hosts:
             hold(i, 'held: one per iCIMS site', who, 'one per iCIMS site')
             continue
-        if attempts >= ceiling:
+        if i in later:
+            item, p, number = later.pop(i)
+        elif attempts >= ceiling:
             stopped = 'fetch limit'
-            break
-        attempts += 1
-        item, p = fetch_item(start + attempts, url, a.out_dir, status, rows, blocked, company)
-        if not item.get('ok') and company:  # unread postings: the queue's note says what they are
-            item.update({'company': company, 'role': title, 'from_note': True})
-        why = ruled_out(item, p, url, title, status, term, wanted)
-        if why:
-            moved[i] = why
+            waiting = collections.deque(x for x in waiting if x in later)
             continue
+        else:
+            attempts += 1
+            number = start + attempts
+            # a job marked for its dates may have a Skipped row from when they still counted
+            known = [r for r in rows if not fi.was_skipped(r)] if fi.dates_off(line) else rows
+            item, p = fetch_item(number, url, a.out_dir, status, known, blocked, company)
+            if not item.get('ok') and company:  # unread postings: the queue's note says what they are
+                item.update({'company': company, 'role': title, 'from_note': True})
+            why = ruled_out(item, p, url, title, status, term, wanted)
+            if why:
+                moved[i] = why
+                continue
+            if item.get('dates_dont_match') and not fi.dates_off(line):
+                off.add(url)
+                later[i] = item, p, number
+                waiting.append(i)
+                continue
         name = company or (p or {}).get('company') or ''
         if p:
             # Among today's picks the note's title counts too: passing over a twin only lasts until tomorrow.
@@ -2621,7 +2641,7 @@ def pick_batch(a, status, rows, tracker_note):
         add_role(here or fi.role_posting([company, name], [item.get('role')], place, url))
         if icims_host:
             hosts.add(icims_host)
-        item['order'] = start + attempts  # queue order across picks and to_judge: a check that passes takes its place in line
+        item['order'] = number  # queue order across picks and to_judge: a check that passes takes its place in line
         (judge if item.get('screen') == 'check' else picks).append(item)
 
     try:
@@ -2637,7 +2657,7 @@ def pick_batch(a, status, rows, tracker_note):
             item['closes_soon'] = True
     picks.sort(key=lambda it: not it.get('closes_soon'))
 
-    write_marks(a.jobs, {i: (top[i], tags.get(i), moved.get(i)) for i in sorted({*tags, *moved})})
+    write_marks(a.jobs, {i: (top[i], tags.get(i), moved.get(i)) for i in sorted({*tags, *moved})}, off)
 
     reasons = {}
     for why in moved.values():
@@ -2655,7 +2675,7 @@ def pick_batch(a, status, rows, tracker_note):
     # unread picks (they have no file) and takes in any other batch's files there. In the order batch.md takes them
     # (closing soon first, then `order`), checks among the picks: a check listed after them would never be taken.
     both = [(it, False) for it in picks] + [(it, True) for it in judge]
-    both.sort(key=lambda x: (not x[0].get('closes_soon'), x[0]['order']))
+    both.sort(key=lambda x: (not x[0].get('closes_soon'), bool(x[0].get('dates_dont_match')), x[0]['order']))
     out['summary'] = [summary_line(it, judge=j) for it, j in both]
     print(json.dumps(out, indent=1, ensure_ascii=False, default=str))
     return 0

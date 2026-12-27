@@ -25,7 +25,7 @@ Only when the folder has no profile.json:
 ## Values
 
 - Yes-or-no fields take `"yes"`, `"no"` or `""` (not set): `enrolled`, `returningToSchool`, `workAuthorized`, `needsSponsorship`, `needsSponsorshipForInternship`, `willingToRelocate`, `governmentEmployee`, `governmentRelative`, `atLeast18`.
-- `applyDespiteDates` takes `"yes"` or `""`. With `"yes"`, jobs whose dates don't fit `availableFrom` and `availableUntil` are applied to as well. Set it when the user says to apply whatever the dates.
+- `applyDespiteDates` takes `"yes"` or `""`. With `"yes"`, jobs whose dates don't fit `availableFrom` and `availableUntil` are applied to as well, after the ones that fit. Set it when the user says to apply whatever the dates.
 - Self-identification takes these codes, or `""` to leave it for the user:
   - `gender`: `female`, `male`, `nonbinary`, `decline`
   - `pronouns`: `she` (she/her), `he` (he/him), `they` (they/them), `decline`. For other pronouns, leave it empty.
