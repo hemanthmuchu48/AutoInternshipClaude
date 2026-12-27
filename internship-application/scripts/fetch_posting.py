@@ -34,7 +34,8 @@ authorization, citizenship, U.S. person status or a clearance the user can't hav
 undergraduate, a set start date or work dates before availableFrom, in the text, a form question or as work
 months in the title, a posting the site says no longer exists), "check" for wording a person should judge (a
 minimum length longer than availableFrom to availableUntil, or work in the school year for a user free only in the
-summer, among them), else "ok", with the sentences behind it. Sponsorship alone never skips: below
+summer, among them), else "ok", with the sentences behind it. With the profile's applyDespiteDates, dates that don't
+fit are only noted ("dates_dont_match"), unless the job starts in the school year; --pick takes those jobs last. Sponsorship alone never skips: below
 senior year it doesn't stop an application (SKILL.md step 2). --move-skips (with --jobs) moves skipped lines
 below "# done" with the reason, so no batch picks them again. Batch 2026-11-08 spent $2.41 of $17.76 on four
 tailoring agents for postings that were then skipped.
@@ -61,6 +62,7 @@ Prints one JSON object with a short summary per posting. A closed posting has "c
 in need_browser. Exit codes: 0 all fetched (or closed), 2 some need the browser (see each one's "error"), 1 bad input.
 """
 import argparse
+import collections
 import datetime as dt
 import html
 import http.client
@@ -69,6 +71,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -109,8 +112,8 @@ ALLOW = ['boards.greenhouse.io', 'job-boards.greenhouse.io', 'boards-api.greenho
          'api.lever.co', 'api.smartrecruiters.com', 'ats.rippling.com', '*.myworkdayjobs.com', '*.myworkdaysite.com', '*.oraclecloud.com',
          '*.icims.com', 'www.atlassian.com', 'www.amazon.jobs', 'lifeattiktok.com', 'jobs.bytedance.com', 'www.metacareers.com',
          'apply.workable.com', 'recruiting.paylocity.com', '*.applytojob.com', '*.taleo.net', 'jobs.dover.com',
-         'paycomonline.net', 'www.paycomonline.net', '*.eightfold.ai', 'recruiting.ultipro.com', 'recruiting2.ultipro.com',
-         '*.rec.pro.ukg.net', 'workforcenow.adp.com', 'myjobs.adp.com']
+         'paycomonline.net', 'www.paycomonline.net', '*.eightfold.ai', 'apply.careers.microsoft.com', 'recruiting.ultipro.com', 'recruiting2.ultipro.com',
+         '*.rec.pro.ukg.net', 'workforcenow.adp.com', 'myjobs.adp.com', 'recruitingbypaycor.com']
 
 
 # Being a polite client is what keeps these lookups from being blocked: say what we are, never send more than
@@ -118,7 +121,12 @@ ALLOW = ['boards.greenhouse.io', 'job-boards.greenhouse.io', 'boards-api.greenho
 # posting falls back to the browser) instead of retrying in a loop.
 USER_AGENT = 'Mozilla/5.0 (compatible; AutoInternship job-search script; reads public job postings)'
 GAP_SECONDS = 1.0
-_last_request = {}  # site -> when we last asked it
+# Workday counts all its companies' sites together: with 14 of them read side by side on 2026-12-27, 21 of about 60 postings got
+# "too many requests", and half of those answered at a slower pace. So its sites also share one pace, and one refusal slows all.
+WORKDAY = ('.myworkdayjobs.com', '.myworkdaysite.com')
+WORKDAY_GAP = 0.6
+_last_request = {}  # site -> when we last asked it (or will: a thread takes its turn before it waits)
+_turn = threading.Lock()  # find_internships.py reads several sites side by side
 
 
 def get(url, data=None, headers=None, raw=False, gone=False):
@@ -129,10 +137,15 @@ def get(url, data=None, headers=None, raw=False, gone=False):
     req = urllib.request.Request(url, data=data, headers={'User-Agent': USER_AGENT, 'Accept': 'application/json',
                                                           **(headers or {})})
     for attempt in (1, 2):
-        wait = _last_request.get(host, -GAP_SECONDS) + GAP_SECONDS - time.monotonic()
-        if wait > 0:
-            time.sleep(wait)
-        _last_request[host] = time.monotonic()
+        with _turn:
+            now = time.monotonic()
+            at = max(now, _last_request.get(host, -GAP_SECONDS) + GAP_SECONDS)
+            if host.endswith(WORKDAY):
+                at = max(at, _last_request.get(WORKDAY, -WORKDAY_GAP) + WORKDAY_GAP)
+                _last_request[WORKDAY] = at
+            _last_request[host] = at
+            wait = at - now
+        time.sleep(wait)
         try:
             with urllib.request.urlopen(req, timeout=20) as r:
                 try:
@@ -146,7 +159,10 @@ def get(url, data=None, headers=None, raw=False, gone=False):
         except urllib.error.HTTPError as e:
             if e.code in (429, 503) and attempt == 1:
                 after = e.headers.get('Retry-After', '')
-                time.sleep(min(int(after) if after.isdigit() else 5, 10))
+                pause = min(int(after) if after.isdigit() else 5, 10)
+                if host.endswith(WORKDAY):
+                    _last_request[WORKDAY] = time.monotonic() + pause
+                time.sleep(pause)
                 continue
             if e.code in (404, 410):
                 if gone is True or (callable(gone) and gone(e.read().decode('utf-8', 'replace'))):
@@ -1040,6 +1056,59 @@ def adp(p):
 _atlassian = []  # Atlassian's whole job list, downloaded once per run
 
 
+PAYCOR = 'https://recruitingbypaycor.com/career/'
+PAYCOR_LABEL = re.compile(r'(?is)<div class="gnewton(Question|Field)LabelClass">(.*?)</div>\s*(?=<div class="gnewton(?:Question|Field)InputClass)')
+
+
+def paycor_questions(body):
+    """The questions on a Paycor form: a block with the question, then one with its boxes. Contact fields are left out (they
+    are "Field" blocks, like the files), and so are the amount and period of a pay question, which have no words of their own."""
+    body = re.sub(r'(?is)<(script|style)\b.*?</\1>|<!--.*?-->', ' ', body)
+    out = []
+    for m in PAYCOR_LABEL.finditer(body):
+        box = inner_html(body, re.compile(r'<div\b[^>]*>').match(body, m.end()))
+        label, is_file = plain(m.group(2)), 'type="file"' in box
+        if not label or (m.group(1) == 'Field' and not is_file) or (is_file and re.search(r'(?i)\b(resume|cv)\b', label)):
+            continue
+        options = [plain(o) for o in re.findall(r'(?is)<option\b[^>]*>(.*?)</option>', box)]
+        options = [o for o in options if o and not re.match(r'(?i)(please )?select\b', o)]
+        choices = [html.unescape(v) for v in re.findall(r'(?i)<input type="(?:radio|checkbox)"[^>]*?\bvalue="([^"]*)"', box)]
+        kind = ('file' if is_file else 'pay' if '- Currency"' in box else 'choice' if options or choices
+                else 'text box' if '<textarea' in box else 'text')
+        out.append(question(label, 'gnewtonStar' in m.group(2), kind, [] if kind == 'pay' else options or choices))
+    return [q for q in out if q]
+
+
+def paycor(p):
+    """A Paycor posting (recruitingbypaycor.com, formerly Newton). A page opened directly sends the visitor to the company's own
+    site, which shows it in a frame that Claude's page tools can't see into, so a resume couldn't be attached there
+    (2026-12-27). Paycor's own mobile view (m=t) stays on the page, so that is the form's address given here."""
+    ids = f"clientId={p['client']}&id={p['id']}"
+    _, body = page(f'{PAYCOR}JobIntroduction.action?{ids}')
+    if re.search(r'(?i)\bthis job is no longer active\b', visible_text(body)):
+        raise Closed('closed: the site says this posting is no longer active.')
+    part = lambda name: re.search(rf'(?i)<td id="{name}"[^>]*>', body)
+    title, place, text = part('gnewtonJobPosition'), part('gnewtonJobLocationInfo'), part('gnewtonJobDescriptionText')
+    if not title or not text:
+        raise Failed("couldn't read this Paycor page. Open it in the browser.")
+    name = re.search(r'(?is)<title>(.*?)</title>', body)
+    company = re.sub(r'(?i)\s*[-|:]*\s*\b(careers?|jobs|employment|job (openings|opportunities)|home)\b.*$', '', plain(name.group(1)) if name else '')
+    company = re.sub(CORP_SUFFIX, '', company, flags=re.I).strip(' ,')
+    apply_url = f'{PAYCOR}SubmitResume.action?{ids}&m=t'
+    try:
+        form = page(apply_url)[1]
+    except Failed:
+        form = ''
+    questions = paycor_questions(form)
+    # Some forms open on a page about self-identification; the questions come after its Continue.
+    note = '' if 'gnewtonFieldLabelClass' in form else "The form's questions couldn't be read, so none are listed here."
+    return {'company': company or 'Paycor employer', 'company_from_url': not company,
+            'role': re.sub(r'^Position:\s*', '', plain(inner_html(body, title))),
+            'location': '; '.join(x for x in map(plain, re.split(r'(?i)<br\s*/?>', inner_html(body, place)))  if x) if place else '',
+            'deadline': '', 'pay': '', 'posted': '', 'description': md(inner_html(body, text)), 'questions': questions, 'self_id': [],
+            'consent': [], 'apply_url': apply_url, 'form_note': note}
+
+
 def atlassian(p):
     # Atlassian's iCIMS links often answer 410 Gone, while its own careers site lists the same job by the same id.
     if not _atlassian:
@@ -1197,7 +1266,7 @@ def parse(url):
     if host == 'recruiting.paylocity.com':
         m = re.search(r'/Recruiting/Jobs/(?:Details|Apply)/(\d+)', path, re.I)
         return 'paylocity', m and {'id': m.group(1)}
-    if host.endswith('.eightfold.ai'):
+    if host.endswith('.eightfold.ai') or host == 'apply.careers.microsoft.com':  # Microsoft's careers site is an Eightfold one
         # /careers/job/<id>, or ?pid=<id> on the older /careers links and on /careers/apply after Apply Now
         m = re.search(r'/careers/job/(\d+)', path)
         pid = m.group(1) if m else (q.get('pid') or [''])[0]
@@ -1215,6 +1284,9 @@ def parse(url):
         m = re.match(r'/([^/]+)/(?:cx/job-details|job/(\d+))', path)
         jid = m and (m.group(2) or (q.get('reqId') or [''])[0])
         return 'adp', {'site': m.group(1), 'id': jid} if jid and jid.isdigit() else None
+    if host == 'recruitingbypaycor.com':
+        client, jid = (q.get('clientId') or [''])[0], (q.get('id') or [''])[0]
+        return 'paycor', {'client': client, 'id': jid} if re.fullmatch(r'[0-9a-f]{32}', client) and re.fullmatch(r'[0-9a-f]{32}', jid) else None
     if 'linkedin.com' in host:
         return None, None  # never read LinkedIn (SKILL.md)
     return 'other', {'url': url.strip()}
@@ -1226,7 +1298,7 @@ ATLASSIAN_ICIMS = {'careers-americas.icims.com', 'campus-americas.icims.com'}
 SITES = {'greenhouse': greenhouse, 'ashby': ashby, 'lever': lever, 'workday': workday,
          'smartrecruiters': smartrecruiters, 'rippling': rippling, 'oracle': oracle, 'atlassian': atlassian,
          'icims': icims, 'amazon': amazon, 'bytedance': bytedance, 'workable': workable, 'paylocity': paylocity, 'taleo': taleo, 'dover': dover,
-         'eightfold': eightfold, 'ukg': ukg, 'adp': adp, 'other': other}
+         'eightfold': eightfold, 'ukg': ukg, 'adp': adp, 'paycor': paycor, 'other': other}
 
 
 # ---- eligibility screen: the posting's own words against the profile, before anyone tailors for it ----
@@ -1313,6 +1385,15 @@ UNDERGRAD = re.compile(r'\b(bachelor\w*|undergrad\w*|bs|ba|bsc|beng|bachelors|ba
                        r'|\b(college|university)\b[^.]{0,20}\bor (an? )?(master|ph\.?d|graduate|doctoral)')
 # "Currently pursuing or recently completed an advanced degree in ... with preference of a PhD" (Cotiviti, 2026-12-13): the
 # advanced degree is the requirement, whatever the sentence prefers within it, so a preference word doesn't cancel it.
+# A plain requirement ("Currently pursuing a Master's or PhD in ...") in a posting that never mentions undergraduates: a skip,
+# not a check. Of about 2,550 saved postings (2026-12-27), 55 are skipped by this and none of them had been applied to. The
+# wordings that were:
+# "Graduate students are highly encouraged to apply", "enrolled in an accredited college or university or enrolled to continue
+# their education in an accredited graduate program".
+GRAD_STATED = re.compile(r'\b(pursuing|enrolled|enroll?ment|working towards?|in the process of obtaining|looking for|seeking)\b[^.]{0,90}' + GRAD_ONLY.pattern)
+GRAD_SOFT = re.compile(r'\b(encouraged|welcome|continue|college|also|ideally|ideal|or equivalent|e\.?g|for example|such as|plus)\b')
+UNDERGRAD_SAID = re.compile(r'\b(bachelor\w*|undergrad\w*|under-graduate\w*|bs|ba|bsc|bse|beng|baccalaureate|freshm[ae]n|sophomores?|rising (juniors?|seniors?)|'
+                            r'juniors? (or|and|/) (rising )?seniors?|(junior|senior) (year|standing|status)|four-year|4-year|all (degree|class) levels)\b')
 ADVANCED = re.compile(r'\b(pursuing|enrolled in|completed|completion of|hold|holding|have)\b[^.]{0,30}\b(an? )?(advanced|post[- ]?graduate|graduate[- ]level) degree\b')
 ENROLLED = re.compile(r'\b(enrolled|pursuing|in the process of obtaining|working towards?|candidates?|students?)\b')
 # Who the posting is for, without "must" or "required": a qualification line that starts "Pursuing a Master's or PhD
@@ -1396,7 +1477,7 @@ def user_status(prof):
     days = dates_in(avail, year)
     until = str(prof.get('availableUntil') or '').strip()
     ends = dates_in(until, year)
-    return {'citizen': citizen, 'permanent': bool(re.search(r'green card|permanent resident|\blpr\b', auth)),
+    st = {'citizen': citizen, 'permanent': bool(re.search(r'green card|permanent resident|\blpr\b', auth)),
             'visa': visa.group(0).upper().replace(' ', '-') if visa else '', 'degree': degree_level(degree),
             'below_senior': below_senior(prof, term.group(0) if term else 'Summer 2027'), 'sponsor': prof.get('needsSponsorship') == 'yes',
             # the earliest day the user can start: a month alone ("June 2027") means its first day
@@ -1404,6 +1485,15 @@ def user_status(prof):
             # the last day the user can work: a month alone ("August 2027") means its last day
             'available_until': ends[-1][3] if ends else None, 'available_until_text': until,
             'season': term.group(1).lower() if term else None, 'wanted': wanted_roles(prof)}
+    if str(prof.get('applyDespiteDates') or '').strip().lower() == 'yes':
+        # The same reading for a user who applies whatever the dates (the user's call, 2026-12-27): only a start in the school
+        # year still counts, and no length is too long. date_note() says what doesn't fit.
+        st['loose'] = dict(st, summer=summer_only(st), available_until=None, available_text=f'{avail} by two months or more',
+                           available_from=st['available_from'] and st['available_from'] - dt.timedelta(days=SCHOOL_YEAR_DAYS))
+    return st
+
+
+SCHOOL_YEAR_DAYS = 60  # a job that starts this long before availableFrom is work during the school year
 
 
 MONTH_ABBR = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec']
@@ -1684,6 +1774,8 @@ def part_time(low):
 
 def summer_only(st):
     """The user can work only a short window (availableFrom to availableUntil, a summer)."""
+    if 'summer' in st:  # user_status's looser reading has no last day
+        return st['summer']
     first, last = st.get('available_from'), st.get('available_until')
     return bool(first and last and (last - first).days <= 150)
 
@@ -1725,6 +1817,19 @@ def sentences(text):
 def screen(p, st):
     """skip, check or ok, with the sentences behind it. skip only for clear cases: the posting excludes the
     user's status, needs a citizenship the user doesn't have, or is a graduate-only role for an undergraduate."""
+    verdict, why = screen_lines(p, st.get('loose') or st)
+    return verdict, why[:3]
+
+
+def date_note(p, st):
+    """For a user who applies whatever the dates: the posting's lines whose dates don't fit theirs, else []."""
+    if not st.get('loose'):
+        return []
+    return [w for w in screen_lines(p, st)[1] if w.startswith(('starts before', 'lasts '))][:2]
+
+
+def screen_lines(p, st):
+    """screen()'s verdict with every line behind it."""
     hits = []
     not_citizen = st['citizen'] is False
     not_pr = not_citizen and not st['permanent']
@@ -1795,6 +1900,7 @@ def screen(p, st):
             periods.extend((d, h, x, preferred, s) for d, h, x in work_periods(low, st, several))
         return []
 
+    whole = f"{title} {undotted(html.unescape(p['description'] or '')).lower()}"
     prev = ''
     for s, preferred, required in sentences(html.unescape(p['description'] or '')):  # some job data is escaped twice ("&#xa;")
         cased = undotted(s)
@@ -1855,7 +1961,8 @@ def screen(p, st):
             hits.append(('check', 'unrestricted work authorization', s))
         elif (undergrad and ENROLLED.search(low) and GRAD_ONLY.search(low) and not UNDERGRAD.search(low) and not maybe
               and not preferred and not may and not re.search(r'\balso\b', low) and (needed or 'currently' in low or SEEKS.search(low))):
-            hits.append(('check', 'degree level', s))
+            plain_need = GRAD_STATED.search(low) and not GRAD_SOFT.search(low) and not UNDERGRAD_SAID.search(whole)
+            hits.append(('skip', 'graduate students only', s) if plain_need else ('check', 'degree level', s))
         elif (undergrad and ADVANCED.search(low) and not UNDERGRAD.search(low) and not preferred and not may
               and not re.search(r'\bor (an? )?(advanced|post[- ]?graduate|graduate[- ]level) degree', low)):  # "a four year or advanced degree"
             hits.append(('check', 'degree level', s))
@@ -1891,12 +1998,15 @@ def screen(p, st):
         line = f'{rule}: "{s[:200]}"'
         if line not in why:
             why.append(line)
-    return verdict, why[:3]
+    return verdict, why
 
 
 def move_skips(path, skipped):
-    """Move queued lines whose posting the screen ruled out to just below '# done', with the reason in the note."""
-    lines = open(path, encoding='utf-8-sig').read().splitlines()
+    """Move queued lines whose posting the screen ruled out to just below '# done', with the reason in the note. None while
+    another batch has jobs.txt (lock_queue)."""
+    if not fi.lock_queue(path):
+        return None
+    lines = fi.read_lines(path)
     done_at = next((i for i, l in enumerate(lines) if l.strip().lower() == '# done'), len(lines))
     keep, moved = [], []
     for line in lines[:done_at]:
@@ -1974,6 +2084,8 @@ def cover_letter(site, p):
         return 'optional', f"optional in the posting: {quote('optional')}"
     if site == 'workday':
         return 'none', 'none (Workday forms usually have no field for one)'
+    if site == 'paycor':
+        return 'optional', "optional (Paycor forms take one as text in the Comments box)"
     if p.get('form_read'):
         return 'none', "none (the site's form data has no field for one)"
     if site == 'ukg':
@@ -1983,7 +2095,8 @@ def cover_letter(site, p):
 
 SOURCE = {'other': 'the posting page', 'icims': 'the iCIMS posting page', 'amazon': 'the Amazon posting page',
           'bytedance': 'the posting page', 'atlassian': "Atlassian's public job list", 'paylocity': 'the Paylocity posting page',
-          'taleo': 'the Taleo posting page', 'eightfold': 'the Eightfold posting page', 'ukg': 'the UKG posting page', 'adp': "ADP's public job data"}
+          'taleo': 'the Taleo posting page', 'eightfold': 'the Eightfold posting page', 'ukg': 'the UKG posting page', 'adp': "ADP's public job data",
+          'paycor': 'the Paycor posting page'}
 
 
 def as_markdown(url, site, p):
@@ -1995,6 +2108,8 @@ def as_markdown(url, site, p):
              + (' (company name from the link: check it against the description)' if p.get('company_from_url') else '')]
     if p.get('screen_why'):
         lines.append(f"- Eligibility screen: {p['screen']}: " + '; '.join(p['screen_why']))
+    if p.get('date_note'):
+        lines.append("- Dates: these don't fit the profile's; apply anyway: " + '; '.join(p['date_note']))
     if p.get('cover_line'):
         lines.append(f"- Cover letter: {p['cover_line']}")
     lines += ['', '## Description', '', p['description'] or '(empty: open the posting in the browser)']
@@ -2022,12 +2137,17 @@ def file_name(n, p):
     return re.sub(r'\s+', ' ', name).strip()[:90].rstrip(' .') + '.md'
 
 
+# Query names that say which posting it is: gh_jid, token, jobId, reqId, opportunityId, clientId and id (Paycor), rid (Taleo).
+# With only the first two read, every UKG, ADP and Paycor posting of a company was "already in the tracker" once one of its
+# jobs was: 28 jobs were dropped that way by 2026-12-27.
+ID_PARAM = re.compile(r'(?<!cl)(?<!utm_)(?<!cc)(?<!session)(id|req|job|token)$')
+
+
 def url_key(url):
     """A link reduced to what identifies the posting, so the same posting matches however it was copied."""
-    u = urllib.parse.urlparse(str(url or '').strip())
-    q = urllib.parse.parse_qs(u.query)
-    jid = (q.get('gh_jid') or q.get('token') or [''])[0]
-    return (u.netloc.lower().removeprefix('www.') + u.path.rstrip('/').removesuffix('/application').removesuffix('/apply')).lower() + jid
+    u = urllib.parse.urlparse(str(url or '').strip().lower())
+    ids = [v[0] for k, v in sorted(urllib.parse.parse_qs(u.query).items()) if ID_PARAM.search(k)]
+    return u.netloc.removeprefix('www.') + u.path.rstrip('/').removesuffix('/application').removesuffix('/apply') + ''.join(ids)
 
 
 def tracker_rows(path):
@@ -2057,6 +2177,7 @@ def link_screen(url, st, term, title=''):
     shorten titles ("Software Engineering Intern" for Bombardier's ".../Wichita-Software-Engineering-Intern-
     (Year-round)-KS-67209/..."). As in other_term(), a link's season counts only when the list's title names no
     term (reposted requisitions keep old words: Plexus's "Summer 2027" posting's link says "Fall 2026")."""
+    st = st.get('loose') or st
     words = fi.link_words(url)
     if not words:
         return None
@@ -2079,7 +2200,7 @@ def link_screen(url, st, term, title=''):
 
 
 def fetch_item(n, url, out_dir, status, rows, blocked, note_company=None):
-    """Fetch one posting, write its file and screen it: (its entry in the output, the posting's data or None).
+    """Fetch one posting, write its file (none without an out_dir) and screen it: (its entry in the output, the posting's data or None).
     `note_company` is the queue note's name for the company, which the tracker check also tries."""
     site, ids = parse(url)
     item = {'url': url, 'site': site or 'other'}
@@ -2093,14 +2214,16 @@ def fetch_item(n, url, out_dir, status, rows, blocked, note_company=None):
         p['company'], p['role'] = ' '.join(str(p['company'] or '').split()), ' '.join(str(p['role'] or '').split())
         if note_company and p.get('company_from_url') and p['company'].endswith(' employer'):  # the page names no company
             p['company'] = note_company
-        if site in ('other', 'eightfold', 'ukg', 'adp') and (not p['role'] or not p['description']):
+        if site in ('other', 'eightfold', 'ukg', 'adp', 'paycor') and (not p['role'] or not p['description']):
             raise Failed("the page's job data has no title or description. Open it in the browser.")
         if status:
             p['screen'], p['screen_why'] = screen({**p, 'url': url}, status)  # the link's words count for unclear titles
+            p['date_note'] = date_note(p, status) if p['screen'] != 'skip' else []
         p['cover_letter'], p['cover_line'] = cover_letter(site, p)
-        path = os.path.join(out_dir, file_name(n, p))
-        with open(path, 'w', encoding='utf-8') as f:
-            f.write(as_markdown(url, site, p))
+        path = os.path.join(out_dir, file_name(n, p)) if out_dir else None
+        if path:
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write(as_markdown(url, site, p))
         item.update({'ok': True, 'company': p['company'], 'role': p['role'], 'location': p['location'], 'deadline': p['deadline'],
                      'pay': p['pay'], 'posted': p['posted'], 'file': path, 'questions': len(p['questions']),
                      'written': [q['label'][:120] for q in p['questions'] if q['kind'] == 'text box' and not cover_field(q)],
@@ -2109,6 +2232,8 @@ def fetch_item(n, url, out_dir, status, rows, blocked, note_company=None):
             item['screen'] = p['screen']
             if p['screen_why']:
                 item['screen_why'] = p['screen_why']
+            if p['date_note']:
+                item['dates_dont_match'] = p['date_note']
         if p.get('apply_url'):
             item['apply_url'] = p['apply_url']
         if p.get('company_from_url'):
@@ -2251,8 +2376,65 @@ def summary_line(item, judge=False):
     if item.get('company') and item.get('role'):
         who += f": {item['role']}"
     notes = [n for n, on in (('closes soon', item.get('closes_soon')), ('read in the browser', not item.get('ok')),
-                             ('to judge', judge)) if on]
+                             ('to judge', judge), (fi.DATES_OFF, item.get('dates_dont_match'))) if on]
     return f"{item['order']:02d} {who}" + (f" ({', '.join(notes)})" if notes else '')
+
+
+def write_marks(path, marks, off=()):
+    """Write a pick's marks into jobs.txt. marks: line number -> (the line as the pick read it, its new mark or None, why it
+    moves below '# done' or None). off: links of jobs whose dates don't fit (fi.mark_dates). They go onto the file as it is now, by link: while the pick was reading postings, another
+    session may have moved the links it finished, or the user added some."""
+    link = lambda line: (re.match(r'\s*(https?://\S+)', line) or [None, None])[1]
+    waiting = {}
+    for line, tag, why in marks.values():
+        waiting.setdefault(link(line), []).append((tag, why))
+    lines = fi.read_lines(path)
+    done_at = next((i for i, l in enumerate(lines) if l.strip().lower() == '# done'), len(lines))
+    keep, gone = [], []
+    for line in lines[:done_at]:
+        u = link(line)
+        if u in off:
+            line = fi.mark_dates(line)
+        if not u or not waiting.get(u):
+            keep.append(line)
+            continue
+        tag, why = waiting[u].pop(0)
+        if why is None:
+            keep.append(with_tag(line, tag))
+        else:
+            noted = '#' in line[re.match(r'\s*https?://\S+', line).end():]  # a link can hold "#" itself
+            gone.append(with_tag(line, None) + (' | ' if noted else '  # ') + f'skipped: {why}')
+    if gone:
+        while keep and not keep[-1].strip():
+            keep.pop()
+        new = keep + ['', '# done'] + gone + lines[done_at + 1:]
+    else:
+        new = keep + lines[done_at:]
+    if new != lines:
+        fi.write_lines(path, new)
+
+
+def ruled_out(item, p, url, title, status, term, wanted):
+    """Why a posting that was just read (fetch_item's item and p) goes below '# done', or None. --pick and find_internships.py's
+    reading of new listings both use it. title: the queue note's, which stands in for a posting that couldn't be read."""
+    if not item.get('ok') and not item.get('closed'):  # the link's own words may say
+        said = link_screen(url, status, term, title)
+        if said:
+            item['screen'], item['screen_why'] = said[0], [said[1]]
+    if item.get('screen') == 'skip':
+        return item['screen_why'][0].split(':')[0]
+    if item.get('same_posting_in_tracker'):
+        return 'already in the tracker'
+    if item.get('same_role_in_tracker'):
+        return 'same role already in the tracker'
+    if p:
+        if fi.role_fits(p['role'], wanted) is False:
+            return f'not a {fi.role_words(wanted)} role'
+        if fi.other_term(p['role'], url, term):
+            return 'the title names another term'
+        if fi.not_internship(p['role'], term):
+            return 'not an internship'
+    return None
 
 
 def pick_batch(a, status, rows, tracker_note):
@@ -2283,7 +2465,8 @@ def pick_batch(a, status, rows, tracker_note):
             'batch, make a new scratch folder (with the date and time in its name) and pass its postings folder; '
             'add --refill only to refill the batch that folder belongs to.')}, ensure_ascii=False))
         return 1
-    prof = json.load(open(a.profile, encoding='utf-8-sig'))
+    with open(a.profile, encoding='utf-8-sig') as f:
+        prof = json.load(f)
     wanted, skips, term = fi.wanted_roles(prof), fi.skip_names(prof), fi.profile_term(prof)
     sites = fi.skip_sites(prof)
     today = dt.date.today()
@@ -2295,12 +2478,15 @@ def pick_batch(a, status, rows, tracker_note):
     def add_role(posting):
         for k in posting['keys']:
             today_roles.setdefault(k, []).append(posting)
-    lines = open(a.jobs, encoding='utf-8-sig').read().splitlines()
+    if not fi.lock_queue(a.jobs):  # held until the marks are written: another batch must see these picks
+        print(json.dumps(fi.BUSY, ensure_ascii=False))
+        return 1
+    lines = fi.read_lines(a.jobs)
     done_at = next((i for i, l in enumerate(lines) if l.strip().lower() == '# done'), len(lines))
     top = lines[:done_at]
     os.makedirs(a.out_dir, exist_ok=True)
 
-    changed, moved, held, passed = {}, {}, [], {}
+    tags, moved, held, passed = {}, {}, [], {}  # tags: line number -> the mark it gets
     picks, judge, taken, hosts, blocked = [], [], [], set(), set()
     attempts, ceiling = 0, max(15, 4 * a.pick)
     # A refill writes into the same folder: number after what's there, so its files and `order` follow the first
@@ -2315,8 +2501,8 @@ def pick_batch(a, status, rows, tracker_note):
         made = sum(v for k, v in recent.items() if same_company(k, company))
         return max(0, 2 - made) - sum(1 for c in taken if same_company(c, company))
 
-    def hold(i, line, tag, who, why):
-        changed[i] = with_tag(line, tag)
+    def hold(i, tag, who, why):
+        tags[i] = tag
         held.append(f'{who} ({why})')
 
     # Lines an earlier call today picked count toward the caps (their tracker rows may not exist yet), and their
@@ -2334,9 +2520,13 @@ def pick_batch(a, status, rows, tracker_note):
             elif site == 'icims' and ids:
                 hosts.add(ids['host'])
 
-    for i, line in enumerate(top):
-        if len(picks) >= a.pick:
-            break
+    # Jobs whose dates don't fit come last (fi.DATES_OFF). One found out only now is kept in `later` and tried again, without
+    # reading it twice, once the jobs whose dates fit are through.
+    later, off = {}, set()
+    waiting = collections.deque(sorted(range(len(top)), key=lambda i: fi.dates_off(top[i])))
+    while waiting and len(picks) < a.pick:
+        i = waiting.popleft()
+        line = top[i]
         m = re.match(r'\s*(https?://\S+)', line)
         if not m:
             continue
@@ -2367,8 +2557,9 @@ def pick_batch(a, status, rows, tracker_note):
         if title and fi.not_internship(title, term):
             moved[i] = 'not an internship'
             continue
-        if title and title_early(title, status) == 'skip':
-            moved[i] = f"starts before {status['available_text']}"
+        dates = status.get('loose') or status
+        if title and title_early(title, dates) == 'skip':
+            moved[i] = f"starts before {dates['available_text']}"
             continue
         if title and fi.degree_rules_out(title, url, status['degree']):
             moved[i] = 'graduate-only role'
@@ -2388,33 +2579,36 @@ def pick_batch(a, status, rows, tracker_note):
             held.append(f'{who} (its posting allows {lim.group(1)} applications)')  # recounted from the tracker, not fetched again
             continue
         if company and cap_left(company) <= 0:
-            hold(i, line, 'held: 2 per company', who, '2 per company')
+            hold(i, 'held: 2 per company', who, '2 per company')
             continue
         site, ids = parse(url)
         host = ids['host'] if site == 'icims' and ids else None
         if host in hosts:
-            hold(i, line, 'held: one per iCIMS site', who, 'one per iCIMS site')
+            hold(i, 'held: one per iCIMS site', who, 'one per iCIMS site')
             continue
-        if attempts >= ceiling:
+        if i in later:
+            item, p, number = later.pop(i)
+        elif attempts >= ceiling:
             stopped = 'fetch limit'
-            break
-        attempts += 1
-        item, p = fetch_item(start + attempts, url, a.out_dir, status, rows, blocked, company)
-        if not item.get('ok') and company:  # unread postings: the queue's note says what they are
-            item.update({'company': company, 'role': title, 'from_note': True})
-        if not item.get('ok') and not item.get('closed'):  # and so may the link's own words
-            said = link_screen(url, status, term, title)
-            if said:
-                item['screen'], item['screen_why'] = said[0], [said[1]]
-        if item.get('screen') == 'skip':
-            moved[i] = item['screen_why'][0].split(':')[0]
+            waiting = collections.deque(x for x in waiting if x in later)
             continue
-        if item.get('same_posting_in_tracker'):
-            moved[i] = 'already in the tracker'
-            continue
-        if item.get('same_role_in_tracker'):
-            moved[i] = 'same role already in the tracker'
-            continue
+        else:
+            attempts += 1
+            number = start + attempts
+            # a job marked for its dates may have a Skipped row from when they still counted
+            known = [r for r in rows if not fi.was_skipped(r)] if fi.dates_off(line) else rows
+            item, p = fetch_item(number, url, a.out_dir, status, known, blocked, company)
+            if not item.get('ok') and company:  # unread postings: the queue's note says what they are
+                item.update({'company': company, 'role': title, 'from_note': True})
+            why = ruled_out(item, p, url, title, status, term, wanted)
+            if why:
+                moved[i] = why
+                continue
+            if item.get('dates_dont_match') and not fi.dates_off(line):
+                off.add(url)
+                later[i] = item, p, number
+                waiting.append(i)
+                continue
         name = company or (p or {}).get('company') or ''
         if p:
             # Among today's picks the note's title counts too: passing over a twin only lasts until tomorrow.
@@ -2422,20 +2616,11 @@ def pick_batch(a, status, rows, tracker_note):
             if fi.find_same_role(here, today_roles):
                 passed['same role picked today'] = passed.get('same role picked today', 0) + 1
                 continue
-            if fi.role_fits(p['role'], wanted) is False:
-                moved[i] = not_role
-                continue
-            if fi.other_term(p['role'], url, term):
-                moved[i] = 'the title names another term'
-                continue
-            if fi.not_internship(p['role'], term):
-                moved[i] = 'not an internship'
-                continue
             if fi.skip_listed(p['company'], skips):
                 passed['on your skip list'] = passed.get('on your skip list', 0) + 1
                 continue
             if not company and cap_left(name) <= 0:
-                hold(i, line, 'held: 2 per company', who, '2 per company')
+                hold(i, 'held: 2 per company', who, '2 per company')
                 continue
             limit = apply_limit(p['description'])
             if limit:
@@ -2443,20 +2628,20 @@ def pick_batch(a, status, rows, tracker_note):
                 count = applied_count(rows, name, days) + sum(1 for c in taken if same_company(c, name))
                 per = f' per {days} days' if days else ''
                 if count >= n:
-                    hold(i, line, f'held: limit {n}{per}', who, f'its posting allows {n} applications{per}; the tracker has {count}')
+                    hold(i, f'held: limit {n}{per}', who, f'its posting allows {n} applications{per}; the tracker has {count}')
                     continue
                 item['apply_limit'] = f'{n} applications{per}: "{said[:160]}"'
         # Only an iCIMS apply_url counts here: Eightfold and Oracle postings get one on other sites too.
         icims_host = host or (re.match(r'https://([^/]+\.icims\.com)/', item.get('apply_url') or '') or [None, None])[1]
         if icims_host in hosts:
-            hold(i, line, 'held: one per iCIMS site', who, 'one per iCIMS site')
+            hold(i, 'held: one per iCIMS site', who, 'one per iCIMS site')
             continue
-        changed[i] = with_tag(line, f'picked {day}' + (f' iCIMS {icims_host}' if icims_host and icims_host != host else ''))
+        tags[i] = f'picked {day}' + (f' iCIMS {icims_host}' if icims_host and icims_host != host else '')
         taken.append(name or url)
         add_role(here or fi.role_posting([company, name], [item.get('role')], place, url))
         if icims_host:
             hosts.add(icims_host)
-        item['order'] = start + attempts  # queue order across picks and to_judge: a check that passes takes its place in line
+        item['order'] = number  # queue order across picks and to_judge: a check that passes takes its place in line
         (judge if item.get('screen') == 'check' else picks).append(item)
 
     try:
@@ -2472,20 +2657,7 @@ def pick_batch(a, status, rows, tracker_note):
             item['closes_soon'] = True
     picks.sort(key=lambda it: not it.get('closes_soon'))
 
-    keep = [changed.get(i, l) for i, l in enumerate(top) if i not in moved]
-    def noted(line):
-        m = re.match(r'\s*https?://\S+', line)
-        return bool(m) and '#' in line[m.end():]  # a link can hold "#" itself
-    gone = [with_tag(top[i], None) + (' | ' if noted(top[i]) else '  # ') + f'skipped: {why}' for i, why in moved.items()]
-    if gone:
-        while keep and not keep[-1].strip():
-            keep.pop()
-        new_lines = keep + ['', '# done'] + gone + lines[done_at + 1:]
-    else:
-        new_lines = keep + lines[done_at:]
-    if new_lines != lines:
-        with open(a.jobs, 'w', encoding='utf-8') as f:  # rewrites jobs.txt in place; nothing is deleted
-            f.write('\n'.join(new_lines) + '\n')
+    write_marks(a.jobs, {i: (top[i], tags.get(i), moved.get(i)) for i in sorted({*tags, *moved})}, off)
 
     reasons = {}
     for why in moved.values():
@@ -2503,7 +2675,7 @@ def pick_batch(a, status, rows, tracker_note):
     # unread picks (they have no file) and takes in any other batch's files there. In the order batch.md takes them
     # (closing soon first, then `order`), checks among the picks: a check listed after them would never be taken.
     both = [(it, False) for it in picks] + [(it, True) for it in judge]
-    both.sort(key=lambda x: (not x[0].get('closes_soon'), x[0]['order']))
+    both.sort(key=lambda x: (not x[0].get('closes_soon'), bool(x[0].get('dates_dont_match')), x[0]['order']))
     out['summary'] = [summary_line(it, judge=j) for it, j in both]
     print(json.dumps(out, indent=1, ensure_ascii=False, default=str))
     return 0
@@ -2575,6 +2747,8 @@ def main():
         if a.move_skips and a.jobs:
             skipped = {r['url']: r['screen_why'][0].split(':')[0] for r in results if r.get('screen') == 'skip'}
             out['moved_below_done'] = move_skips(a.jobs, skipped) if skipped else 0
+            if out['moved_below_done'] is None:
+                out['moved_below_done'], out['queue_note'] = 0, 'Another batch was using jobs.txt, so the skipped lines are still in the queue.'
     out['postings'] = results
     if blocked:
         out.update(blocked_hint(blocked))

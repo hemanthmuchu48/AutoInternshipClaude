@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Job rows and references</title>
+<link rel="stylesheet" href="test-page.css">
+</head>
+<body>
+<!-- Tests: boxes about a job, a school or a reference that carry the same plain labels as your own. Your home address goes in
+     your own address boxes only, never in a row that starts with Company Name or School, also when every box is a line of one
+     list. Boxes under a plain "REFERENCE #1" line get none of your name, phone or email; the heading after it ends that. A
+     school's phone isn't yours. -->
+<h1>Contoso internship</h1>
+<form>
+  <h2>Personal Information</h2>
+  <div class="row"><label for="p1">First Name *</label><input id="p1"></div>
+  <div class="row"><label for="p2">Email Address *</label><input id="p2" type="email"></div>
+  <div class="row"><label for="p3">Address</label><input id="p3"></div>
+  <div class="row"><label for="p4">City</label><input id="p4"></div>
+  <div class="row"><label for="p5">State</label><input id="p5"></div>
+
+  <h2>Employment History</h2>
+  <div class="rows">
+    <div class="job"><div class="row"><label for="j1">Company Name</label><input id="j1"></div><div class="row"><label for="j2">Company Phone</label><input id="j2"></div>
+      <div class="row"><label for="j3">Address</label><input id="j3"></div><div class="row"><label for="j4">City</label><input id="j4"></div><div class="row"><label for="j5">State</label><input id="j5"></div>
+      <div class="row"><label for="j6">Position Title</label><input id="j6"></div><a href="#">Remove Row</a></div>
+    <div class="job"><div class="row"><label for="k1">Company Name</label><input id="k1"></div><div class="row"><label for="k3">Address</label><input id="k3"></div>
+      <div class="row"><label for="k4">City</label><input id="k4"></div><a href="#">Remove Row</a></div>
+  </div>
+  <h2>Education</h2>
+  <div class="rows"><div class="school"><div class="row"><label for="s1">School or Institution</label><input id="s1"></div><div class="row"><label for="s2">Location</label><input id="s2"></div>
+    <div class="row"><label for="s3">Institution Phone Number</label><input id="s3" type="tel" placeholder="xxx xxx xxxx"></div></div></div>
+
+  <h2>More about you</h2>
+  <div class="row"><label for="m1">Zip Code</label><input id="m1"></div>
+  <div class="row"><label for="m2">First &amp; Last Name</label><input id="m2"></div>
+  <div><b>REFERENCE #1</b></div>
+  <div class="row"><label for="r1">Name</label><input id="r1"></div>
+  <div class="row"><label for="r2">Company</label><input id="r2"></div>
+  <div class="row"><label for="r3">Phone Number</label><input id="r3"></div>
+  <div class="row"><label for="r4">E-Mail Address</label><input id="r4"></div>
+  <h2>Links</h2>
+  <div class="row"><label for="l1">LinkedIn</label><input id="l1"></div>
+  <div class="row"><label for="l2">Mobile Phone</label><input id="l2"></div>
+</form>
+<form>
+  <h2>One list of boxes</h2>
+  <div class="row"><label for="o1">Full Name</label><input id="o1"></div>
+  <div class="row"><label for="o2">City</label><input id="o2"></div>
+  <div class="row"><label for="o3">Employer</label><input id="o3"></div>
+  <div class="row"><label for="o4">City</label><input id="o4"></div>
+</form>
+<script type="application/json" id="expected">
+{
+  "values": {
+    "#p1": "Alex", "#p2": "alex.johnson@example.com", "#p3": "100 Main Street", "#p4": "Springfield", "#p5": "IL",
+    "#j1": "Contoso", "#j2": "", "#j3": "", "#j4": "", "#j5": "", "#j6": "Software Engineering Intern",
+    "#k1": "Fabrikam Research Lab", "#k3": "", "#k4": "",
+    "#s1": "Northwind University", "#s2": "", "#s3": "",
+    "#m1": "62701", "#m2": "Alex Johnson",
+    "#r1": "", "#r2": "", "#r3": "", "#r4": "",
+    "#l1": "https://www.linkedin.com/in/alex-johnson-example", "#l2": "(123) 000-0000",
+    "#o1": "Alex Johnson", "#o2": "Springfield", "#o4": ""
+  },
+  "left": ["Institution Phone Number", "Company Phone", "E-Mail Address"],
+  "notLeft": ["Zip Code", "LinkedIn"]
+}
+</script>
+</body>
+</html>

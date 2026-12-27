@@ -133,6 +133,8 @@ const CHECK = `(expected, stats) => {
   const left = stats.todo.map((t) => t.label + (t.note ? ' (' + t.note + ')' : ''));
   for (const l of expected.left || []) if (!left.some((x) => x.includes(l))) fails.push('not listed as left for Claude: ' + l);
   for (const l of expected.notLeft || []) if (left.some((x) => x.includes(l))) fails.push('listed as left, but should be filled or skipped: ' + l);
+  for (const l of expected.required || []) if (!stats.todo.some((t) => t.label.includes(l) && t.required)) fails.push('not marked as required: ' + l);
+  for (const l of expected.notRequired || []) if (stats.todo.some((t) => t.label.includes(l) && t.required)) fails.push('marked as required, but it is not: ' + l);
   const checks = [...stats.fields, ...stats.prefilled].filter((f) => f.profile).map((f) => f.label);
   for (const l of expected.check || []) if (!checks.some((x) => x.includes(l))) fails.push('no Check line for: ' + l);
   for (const [l, v] of Object.entries(expected.alreadyFilled || {})) {

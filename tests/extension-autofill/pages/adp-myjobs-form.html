@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ADP MyJobs form</title>
+<link rel="stylesheet" href="test-page.css">
+</head>
+<body>
+<!-- Tests: ADP MyJobs' newer application form. Every box and list is a component with its question inside, out of sight; the
+     words people see, and the mark that says it's required, are in a block beside it. The phone box takes only a paste or
+     keys, and a value set by script would never reach the form; its country list and Extension box aren't questions about
+     your phone. A list for several answers is reported, not worked. -->
+<h1>Northwind Labs: Contact information</h1>
+<div id="form"></div>
+<script>
+// Stand-ins for ADP's components, as the real ones behaved on a public posting (2026-12-27).
+const frame = (label, inner) => `<div part="label-container"><label for="input" part="label" id="label" style="position:absolute;clip:rect(0 0 0 0)">${label}</label></div>${inner}`;
+customElements.define('sdf-input', class extends HTMLElement {
+  connectedCallback() { this.attachShadow({ mode: 'open' }).innerHTML = frame(this.getAttribute('label'), '<input id="input" type="text">'); }
+  get value() { return this.shadowRoot.querySelector('input').value; }
+});
+customElements.define('sdf-select-simple', class extends HTMLElement {
+  connectedCallback() {
+    const root = this.attachShadow({ mode: 'open' });
+    root.innerHTML = frame(this.getAttribute('label'), `<div role="button" class="trigger-button" aria-expanded="false" tabindex="0" style="width:200px;height:24px;border:1px solid"><span id="selected-label">${this.getAttribute('value') || ''}</span></div>`);
+    const button = root.querySelector('.trigger-button');
+    let pane = null;
+    button.addEventListener('click', () => {
+      if (pane) { pane.remove(); pane = null; button.setAttribute('aria-expanded', 'false'); return; }
+      pane = document.createElement('div');
+      for (const text of this.getAttribute('options').split(',')) {
+        const o = document.createElement('sdf-select-item');
+        o.textContent = text;
+        o.style.cssText = 'display:block;height:20px;width:200px';
+        o.addEventListener('click', () => { this.setAttribute('value', text); root.querySelector('#selected-label').textContent = text; button.click(); });
+        pane.append(o);
+      }
+      root.append(pane);
+      button.setAttribute('aria-expanded', 'true');
+    });
+  }
+  get value() { return this.getAttribute('value') || ''; }
+});
+customElements.define('sdf-phone-number-input', class extends HTMLElement {
+  connectedCallback() {
+    const root = this.attachShadow({ mode: 'open' });
+    const label = this.getAttribute('label');
+    root.innerHTML = frame(label, `<sdf-select-simple embedded-context="phone-number" label="${label}" value="US" options="US,CA"></sdf-select-simple><input id="input" type="tel">`);
+    this.taken = '';
+    const input = root.querySelector('#input');
+    input.addEventListener('paste', (e) => {
+      e.preventDefault();
+      this.taken = e.clipboardData.getData('text/plain');
+      setTimeout(() => { input.value = this.taken; }, 20);
+    });
+  }
+  get value() { return this.taken || ''; }
+});
+customElements.define('sdf-multi-select', class extends HTMLElement {
+  connectedCallback() { this.attachShadow({ mode: 'open' }).innerHTML = frame(this.getAttribute('label'), '<div role="button" class="trigger-button" aria-expanded="false" style="width:200px;height:24px"><span id="select-placeholder">Select...</span><span id="selected-label"><span>0 items selected.</span></span></div>'); }
+});
+const group = (label, required, inner) => `<adp-form-group class="row" style="display:block"><label class="form-control-label"><span class="valid-label">${label}${required ? '<span class="required">*</span>' : ''}</span></label>${inner}</adp-form-group>`;
+const box = (tag, id, label, required, more = '') => group(label, required, `<${tag} id="${id}" label="${label}" ${more}></${tag}>`);
+document.getElementById('form').innerHTML = box('sdf-input', 'first', 'Legal First Name', true) + box('sdf-input', 'last', 'Legal Last Name', true)
+  + box('sdf-input', 'street', 'Address 1', true) + box('sdf-input', 'city', 'City', true)
+  + box('sdf-select-simple', 'country', 'Country', true, 'options="Canada,United States"') + box('sdf-select-simple', 'state', 'State/Province', true, 'options="Illinois,Indiana"')
+  + group('Primary Phone', true, '<sdf-phone-number-input id="phone" label="Primary Phone"></sdf-phone-number-input><sdf-input id="extension" label="Extension"></sdf-input>')
+  + box('sdf-select-simple', 'authorized', 'Are you legally authorized to work in the United States?', true, 'options="Yes,No"')
+  + box('sdf-select-simple', 'travel', 'Willingness to Travel', true, 'options="None,Up to 10%,10% - 25%"')
+  + box('sdf-multi-select', 'branches', 'Which of our branches do you like?', true);
+</script>
+<script type="application/json" id="expected">
+{
+  "values": {
+    "#first": "Alex",
+    "#last": "Johnson",
+    "#street": "100 Main Street",
+    "#city": "Springfield",
+    "#country": "United States",
+    "#state": "Illinois",
+    "#phone": "1230000000",
+    "#extension": "",
+    "#authorized": "Yes",
+    "#travel": ""
+  },
+  "left": ["Willingness to Travel", "Which of our branches do you like?", "Extension"],
+  "notLeft": ["Country", "Primary Phone"],
+  "required": ["Willingness to Travel", "Which of our branches do you like?"],
+  "notRequired": ["Extension"]
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Paycor application form</title>
+<link rel="stylesheet" href="test-page.css">
+<style>.nt-aux-contact { position: absolute; opacity: 0.01; } .count { font-size: 11px; }</style>
+</head>
+<body>
+<!-- Tests: Paycor's form. A question's words sit in a block before the box's own block, linked to nothing, and a long
+     answer has a counter under it that isn't its label. A Yes/No question can be two checkboxes. The State list's prompt is
+     chosen by the page's script. The phone box shows its format as "(ddd) ddd-dddd". A pay question is three boxes under one
+     label: the amount is left, since its period starts on Yearly. A box hidden from people (Fax Number) is neither filled
+     nor reported. The agreement box is left. -->
+<h1>Fabrikam internship</h1>
+<form>
+  <div aria-hidden="true" class="nt-aux-contact"><label for="fax_number">Fax Number</label><input type="text" id="fax_number" name="fax_number" tabindex="-1" autocomplete="off"></div>
+  <div class="gnewtonSectionClass"><dl><dt>Personal Information</dt><dd>
+    <div class="row"><div class="gnewtonFieldLabelClass"><label for="firstName">First Name</label></div><div class="gnewtonFieldInputClass"><input id="firstName" name="firstName" title="First Name" required></div></div>
+    <div class="row"><div class="gnewtonFieldLabelClass"><label for="preferredName">Preferred Name</label></div><div class="gnewtonFieldInputClass"><input id="preferredName" name="preferredName" title="Preferred Name"></div></div>
+    <div class="row"><div class="gnewtonFieldLabelClass"><label for="lastName">Last Name</label></div><div class="gnewtonFieldInputClass"><input id="lastName" name="lastName" title="Last Name" required></div></div>
+    <div class="row"><div class="gnewtonFieldLabelClass"><label for="mobile">Mobile Phone</label></div><div class="gnewtonFieldInputClass"><input type="tel" id="mobile" name="mobile" title="Mobile Phone" placeholder="(ddd) ddd-dddd" required></div></div>
+    <div class="row"><div class="gnewtonFieldLabelClass"><label for="address1">Address</label></div><div class="gnewtonFieldInputClass"><input id="address1" name="address1" title="Address" required></div></div>
+    <div class="row"><div class="gnewtonFieldLabelClass"><label for="city">City</label></div><div class="gnewtonFieldInputClass"><input id="city" name="city" title="City" required></div></div>
+    <div class="row"><div class="gnewtonFieldLabelClass"><label for="state">State</label></div><div class="gnewtonFieldInputClass"><select id="state" name="state" title="State" required></select></div></div>
+  </dd></dl></div>
+  <div class="gnewtonSectionClass"><dl><dt>What is your highest level of education?</dt><dd>
+    <div class="row"><div class="gnewtonQuestionLabelClass"><label>School Name</label></div><div class="gnewtonQuestionInputClass"><input name="q50_10" id="school" title="School Name" required></div></div>
+    <div class="row"><div class="gnewtonQuestionLabelClass"><label>Qualification Type</label></div><div class="gnewtonQuestionInputClass"><select name="q50_50" id="degree" required>
+      <option value="" disabled selected>Select a Qualification Type</option><option>Associate's Degree</option><option>Bachelor of Arts</option><option>Bachelor of Science</option></select></div></div>
+    <div class="row"><div class="gnewtonQuestionLabelClass"><label>Major / Area of Study</label></div><div class="gnewtonQuestionInputClass"><input name="q50_60" id="major" title="Major / Area of Study" required></div></div>
+    <div class="row"><div class="gnewtonQuestionLabelClass"><label>Qualification Status</label></div><div class="gnewtonQuestionInputClass"><select name="q50_70" id="status" required>
+      <option value="" disabled selected>Select a Qualification Status</option><option>Completed / Graduated</option><option>Incomplete / Qualification Not Earned</option><option>Incomplete / Still Attending</option></select></div></div>
+  </dd></dl></div>
+  <div class="gnewtonSectionClass"><dl><dd>
+    <div class="row"><div class="gnewtonQuestionLabelClass"><label>Are you legally authorized to work in the United States?</label></div><div class="gnewtonQuestionInputClass">
+      <div><input type="checkbox" name="q60" id="auth-yes" value="yes">Yes</div><div><input type="checkbox" name="q60" id="auth-no" value="no">No</div></div></div>
+    <div class="row"><div class="gnewtonQuestionLabelClass"><label>Which of our products have you used, and what would you change about one of them?</label></div>
+      <div class="gnewtonQuestionInputClass"><textarea name="q70" id="essay" required></textarea><div class="count">14997</div></div></div>
+  </dd></dl></div>
+  <div class="gnewtonSectionClass"><dl><dd><div class="row">
+    <div class="gnewtonQuestionLabelClass"><label>Desired Compensation</label></div><div class="gnewtonQuestionInputClass"><select name="q80_40" id="currency" title="Desired Compensation - Currency"><option value="USD">USD - $</option><option value="CAD">CAD - $</option></select></div>
+    <div class="gnewtonQuestionLabelClass"></div><div class="gnewtonQuestionInputClass"><input type="number" name="q80_50" id="amount" title="Amount" placeholder="0.00" required></div>
+    <div class="gnewtonQuestionLabelClass"></div><div class="gnewtonQuestionInputClass"><select name="q80_60" id="period" title="Frequency"><option value="yearly">Yearly</option><option value="hourly">Hourly</option></select></div>
+  </div></dd></dl></div>
+  <div class="gnewtonSectionClass"><p>By ticking this box you confirm that what you entered is true.</p><label class="inline"><input type="checkbox" id="agree" required> I have read and agree to this statement</label></div>
+</form>
+<script>
+const state = document.getElementById('state');
+state.append(new Option('Please Select', ''), ...['CA', 'IL', 'WA'].map((s) => new Option(s, s)));
+state.options[0].disabled = true;
+state.options[0].selected = true;
+</script>
+<script type="application/json" id="expected">
+{
+  "profile": { "salary": "25" },
+  "values": {
+    "#fax_number": "",
+    "#firstName": "Alex",
+    "#lastName": "Johnson",
+    "#mobile": "(123) 000-0000",
+    "#address1": "100 Main Street",
+    "#city": "Springfield",
+    "#state": "IL",
+    "#school": "Northwind University",
+    "#degree": "Bachelor of Science",
+    "#major": "Computer Science",
+    "#status": "Incomplete / Still Attending",
+    "checked:#auth-yes": true,
+    "checked:#auth-no": false,
+    "#essay": "",
+    "#amount": "",
+    "checked:#agree": false
+  },
+  "left": ["Which of our products have you used", "Desired Compensation - Amount", "I have read and agree to this statement"],
+  "notLeft": ["Fax", "14997", "0.00"],
+  "alreadyFilled": { "Desired Compensation - Frequency": "Yearly" }
+}
+</script>
+</body>
+</html>

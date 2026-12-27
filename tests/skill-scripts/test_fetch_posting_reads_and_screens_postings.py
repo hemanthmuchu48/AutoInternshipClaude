@@ -5,10 +5,14 @@ June 10 to September 20, 2027, wanting software and data roles).
 
     python -m unittest discover -s tests/skill-scripts
 """
+import datetime as dt
 import io
 import json
+import os
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import urllib.error
 from pathlib import Path
@@ -127,8 +131,8 @@ class FakeSites:
         raise self.error(url, 404, b'<html>Not found</html>')
 
 
-def job_page(extra=''):
-    return f'<html><head><script type="application/ld+json">{json.dumps(job())}</script></head><body>{extra}</body></html>'
+def job_page(extra='', **j):
+    return f'<html><head><script type="application/ld+json">{json.dumps(job(**j))}</script></head><body>{extra}</body></html>'
 
 
 EIGHTFOLD = 'https://northwind.eightfold.ai'
@@ -302,6 +306,80 @@ class ReadsAdpPostings(FakesSites):
         self.assertNotIn('closed', item)
 
 
+PAYCOR = 'https://recruitingbypaycor.com/career'
+PAYCOR_IDS = 'clientId=' + 'a1' * 16 + '&id=' + 'b2' * 16
+PAYCOR_JOB = f'{PAYCOR}/JobIntroduction.action?{PAYCOR_IDS}&source=list'
+PAYCOR_FORM = f'{PAYCOR}/SubmitResume.action?{PAYCOR_IDS}&m=t'
+
+
+def paycor_page(title='Northwind Labs - Careers', body='<p>Build data tools.</p><ul><li>Python</li></ul>'):
+    """A made-up Paycor posting page, laid out in its table cells."""
+    return (f'<html><head><title>{title}</title></head><body><table><tr><td id="gnewtonJobPosition"><b>Position:</b> Software '
+            'Engineering Intern</td></tr><tr><td id="gnewtonJobLocationInfo">Springfield, IL<br>Remote</td></tr>'
+            f'<tr><td id="gnewtonJobDescriptionText"><div>{body}</div></td></tr></table></body></html>')
+
+
+def paycor_block(kind, label, box, required=False):
+    star = '<span class="gnewtonStar"><img src="star.svg" alt="*"></span>' if required else ''
+    return (f'<div class="gnewton{kind}LabelClass">{star}<label>{label}</label></div>\n<div class="gnewton{kind}InputClass"><div>{box}</div></div>')
+
+
+PAYCOR_QUESTIONS = '<html><body><form>' + ''.join([
+    paycor_block('Field', 'First Name', '<input type="text" name="first">', True),
+    paycor_block('Field', 'Resume', '<input type="file" name="resume">', True),
+    paycor_block('Field', 'Transcript', '<input type="file" name="extra">'),
+    paycor_block('Question', 'Are you 18 or older?', '<input type="radio" name="q1" value="Yes"> Yes <input type="radio" name="q1" value="No"> No', True),
+    paycor_block('Question', 'Highest level of education', '<select><option>Please select</option><option>High School</option><option>Some College</option></select>'),
+    paycor_block('Question', 'Why Northwind?', '<textarea name="q3"></textarea>'),
+]) + '</form></body></html>'
+
+
+class ReadsPaycorPostings(FakesSites):
+    def read(self, body, form=(200, PAYCOR_QUESTIONS), **kw):
+        self.sites((f'{PAYCOR}/JobIntroduction.action?{PAYCOR_IDS}', 200, body, None), (PAYCOR_FORM, *form, None))
+        with tempfile.TemporaryDirectory() as out:
+            return fp.fetch_item(1, PAYCOR_JOB, out, None, None, set(), **kw)
+
+    def test_reads_the_posting_and_where_to_apply(self):
+        item, p = self.read(paycor_page())
+        self.assertEqual((p['company'], p['role'], p['location']), ('Northwind Labs', 'Software Engineering Intern', 'Springfield, IL; Remote'))
+        self.assertIn('- Python', p['description'])
+        self.assertEqual(item['apply_url'], PAYCOR_FORM)  # the view that stays on the page
+        self.assertEqual(item['cover_letter'], 'optional')
+
+    def test_lists_the_forms_questions(self):
+        questions = self.read(paycor_page())[1]['questions']
+        self.assertEqual([(q['label'], q['required'], q['kind'], q['options']) for q in questions],
+                         [('Transcript', False, 'file', []), ('Are you 18 or older?', True, 'choice', ['Yes', 'No']),
+                          ('Highest level of education', False, 'choice', ['High School', 'Some College']),
+                          ('Why Northwind?', False, 'text box', [])])
+
+    def test_says_so_when_the_questions_cannot_be_read(self):
+        for form in ((500, ''), (200, '<html><body><p>Voluntary self-identification</p><a>Continue</a></body></html>')):
+            item, p = self.read(paycor_page(), form)
+            self.assertIs(item['ok'], True)
+            self.assertIn("couldn't be read", p['form_note'])
+
+    def test_takes_the_queues_company_when_the_page_names_none(self):
+        self.assertEqual(self.read(paycor_page(''))[1]['company'], 'Paycor employer')
+        self.assertEqual(self.read(paycor_page('Career Opportunities'), note_company='Fabrikam')[1]['company'], 'Fabrikam')
+
+    def test_a_posting_that_is_no_longer_active_is_closed(self):
+        item, _ = self.read('<html><body><p>Sorry, this job is no longer active.</p></body></html>')
+        self.assertIs(item.get('closed'), True)
+
+    def test_a_page_it_cannot_read_goes_to_the_browser(self):
+        item, _ = self.read('<html><body>Something new</body></html>')
+        self.assertIs(item['ok'], False)
+        self.assertNotIn('closed', item)
+
+    def test_reads_the_ids_from_paycor_links(self):
+        ids = {'client': 'a1' * 16, 'id': 'b2' * 16}
+        self.assertEqual(fp.parse(PAYCOR_JOB), ('paycor', ids))
+        self.assertEqual(fp.parse(PAYCOR_FORM), ('paycor', ids))
+        self.assertEqual(fp.parse(f'{PAYCOR}/CareerHome.action?clientId=' + 'a1' * 16), ('paycor', None))
+
+
 class FindsWhereTheFormIs(FakesSites):
     def test_reads_the_id_from_eightfold_links(self):
         for url in (EIGHTFOLD_JOB, f'{EIGHTFOLD}/careers?pid=1234567&domain=northwind.example.com',
@@ -310,6 +388,9 @@ class FindsWhereTheFormIs(FakesSites):
             self.assertEqual(site, 'eightfold', url)
             self.assertEqual(ids['id'], '1234567', url)
         self.assertEqual(fp.parse(f'{EIGHTFOLD}/careers?query=intern'), ('eightfold', None))
+
+    def test_microsofts_careers_site_is_read_as_an_eightfold_one(self):
+        self.assertEqual(fp.parse('https://apply.careers.microsoft.com/careers/job/1234567')[0], 'eightfold')
 
     def test_a_closed_eightfold_posting_is_closed(self):
         self.sites((DETAILS, 404, NOT_FOUND, None))
@@ -402,6 +483,19 @@ class ScreensPostings(unittest.TestCase):
     def test_a_graduate_only_role_is_a_skip_for_an_undergraduate(self):
         self.assertEqual(self.verdict(SUMMER, title='PhD Machine Learning Research Intern'), 'skip')
 
+    def test_a_posting_that_plainly_wants_graduate_students_is_a_skip(self):
+        for line in ("Currently pursuing a Master's or PhD in Computer Science.", 'Must be pursuing a Ph.D. (enrolled student).',
+                     'Currently enrolled in a Doctorate Degree program in Statistics.', "We're looking for Master's or PhD students who like data."):
+            v, why = fp.screen(posting(f'<p>{SUMMER}</p><h3>Requirements</h3><ul><li>{line}</li></ul>'), self.st)
+            self.assertEqual((v, why[0].split(':')[0]), ('skip', 'graduate students only'), line)
+
+    def test_a_posting_that_also_takes_undergraduates_is_not_skipped_for_its_graduate_line(self):
+        for line in ('Graduate students are encouraged to apply.', "Currently pursuing a Bachelor's or Master's degree.",
+                     'Enrolled in an accredited college or university, or enrolled to continue in a graduate program.'):
+            self.assertNotEqual(self.verdict(f'<p>{SUMMER}</p><h3>Requirements</h3><ul><li>{line}</li></ul>'), 'skip', line)
+        two = "<ul><li>Undergraduate track: rising juniors</li><li>Research track: currently pursuing a PhD in Statistics.</li></ul>"
+        self.assertNotEqual(self.verdict(f'<p>{SUMMER}</p><h3>Requirements</h3>{two}'), 'skip')
+
     def test_part_time_work_during_the_school_year_is_flagged(self):
         self.assertNotEqual(self.verdict('This is a part-time role, 15 hours per week during the academic year. Python.',
                                          title='Software Engineering Intern - Part-Time'), 'ok')
@@ -410,6 +504,43 @@ class ScreensPostings(unittest.TestCase):
         # A clear hardware title never gets here: the queue drops it (ReadsRolesAndDegrees below).
         self.assertEqual(self.verdict('Summer 2027, June 15 to August 21. Draw PCB schematics, debug circuits with oscilloscopes '
                                       'and multimeters, and write Verilog for our FPGA boards.', title='Engineering Intern'), 'check')
+
+
+class AppliesDespiteDates(unittest.TestCase):
+    """The profile setting "Apply even when the dates don't match": dates are noted, everything else still counts."""
+
+    EARLY = 'The internship runs from June 1 to August 14, 2027. Python and SQL.'
+
+    def setUp(self):
+        self.off, self.on = fp.user_status(PROFILE), fp.user_status(dict(PROFILE, applyDespiteDates='yes'))
+
+    def test_a_start_before_the_student_is_free_is_only_noted(self):
+        p = posting(self.EARLY)
+        self.assertEqual((fp.screen(p, self.off)[0], fp.date_note(p, self.off)), ('skip', []))
+        self.assertEqual(fp.screen(p, self.on)[0], 'ok')
+        self.assertIn('June 1 to August 14', fp.date_note(p, self.on)[0])
+
+    def test_a_length_past_the_students_last_day_is_only_noted(self):
+        p = posting('Summer 2027 internship. You must be available for a 6 month co-op. Python and SQL.')
+        self.assertEqual(fp.screen(p, self.off)[0], 'check')
+        self.assertEqual(fp.screen(p, self.on)[0], 'ok')
+        self.assertIn('lasts 6 months', fp.date_note(p, self.on)[0])
+
+    def test_a_posting_whose_dates_fit_has_no_note(self):
+        self.assertEqual((fp.screen(posting(SUMMER), self.on)[0], fp.date_note(posting(SUMMER), self.on)), ('ok', []))
+
+    def test_work_in_the_school_year_still_counts(self):
+        self.assertEqual(fp.screen(posting('The internship runs from January 11 to June 25, 2027. Python and SQL.'), self.on)[0], 'skip')
+        self.assertNotEqual(fp.screen(posting('This is a part-time role, 15 hours per week during the academic year. Python.'), self.on)[0], 'ok')
+
+    def test_citizenship_and_degree_still_count(self):
+        for line in (' Applicants must be U.S. citizens.', ' Currently pursuing a PhD in Statistics.'):
+            self.assertEqual(fp.screen(posting(self.EARLY + line), self.on)[0], 'skip', line)
+
+    def test_a_title_or_link_with_early_months_goes_the_same_way(self):
+        url = 'https://northwind.wd5.myworkdayjobs.com/External/job/Springfield/Data-Science-Intern--May-to-August-_R1'
+        self.assertEqual(fp.link_screen(url, self.off, 'Summer 2027', 'Data Science Intern')[0], 'skip')
+        self.assertIsNone(fp.link_screen(url, self.on, 'Summer 2027', 'Data Science Intern'))
 
 
 class ReadsRolesAndDegrees(unittest.TestCase):
@@ -436,6 +567,210 @@ class ReadsRolesAndDegrees(unittest.TestCase):
     def test_new_grad_jobs_are_not_internships(self):
         self.assertTrue(fi.not_internship('Software Engineer, New Grad 2027', 'Summer 2027'))
         self.assertFalse(fi.not_internship('Software Engineering Intern', 'Summer 2027'))
+
+
+class TellsPostingsApart(unittest.TestCase):
+    """Is this posting the one in a tracker row? By the job's ID, wherever the link holds it."""
+
+    def test_two_jobs_of_one_company_are_two_postings(self):
+        for a, b in ((UKG_JOB, UKG_JOB[:-1] + '1'), (ADP_JOB, ADP_JOB.replace('1_2', '3_2')), (PAYCOR_JOB, PAYCOR_JOB.replace('b2', 'c3')),
+                     ('https://myjobs.adp.com/northwind/cx/job-details?reqId=5001', 'https://myjobs.adp.com/northwind/cx/job-details?reqId=5002'),
+                     ('https://northwind.tbe.taleo.net/ats/careers/v2/viewRequisition?org=NW&cws=41&rid=934',
+                      'https://northwind.tbe.taleo.net/ats/careers/v2/viewRequisition?org=NW&cws=41&rid=935')):
+            self.assertNotEqual(fp.url_key(a), fp.url_key(b), a)
+
+    def test_one_job_copied_two_ways_is_one_posting(self):
+        for a, b in ((UKG_JOB, UKG_JOB + '&utm_source=list&sourceId'), ('https://jobs.jobvite.com/northwind/job/oAbc', 'https://jobs.jobvite.com/northwind/job/oAbc?nl=1&fr=false'),
+                     ('https://jobs.lever.co/northwind/1234/apply', 'https://www.jobs.lever.co/northwind/1234?fbclid=x&utm_id=7')):
+            self.assertEqual(fp.url_key(a), fp.url_key(b), a)
+        self.assertTrue(fi.posting_keys(PAYCOR_JOB) & fi.posting_keys(PAYCOR_FORM))
+
+
+def listing(n, title='Software Engineering Intern', company='Northwind Labs', **extra):
+    """A made-up SimplifyJobs listing."""
+    return {'company_name': company, 'title': title, 'url': f'https://careers.example.com/jobs/{n}', 'locations': ['Springfield, IL'],
+            'date_posted': time.time() - n * 86400, 'terms': ['Summer 2027'], 'active': True, 'is_visible': True,
+            'degrees': ["Bachelor's"], 'sponsorship': 'Other', 'category': 'Software', **extra}
+
+
+class AddsNewPostings(FakesSites):
+    """find_internships.py --append on a made-up folder, with the job lists and postings answered from tables."""
+
+    def setUp(self):
+        super().setUp()
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.folder, self.temp = Path(self.dir.name, 'jobs'), Path(self.dir.name, 'temp')
+        for d in (self.folder, self.temp):
+            d.mkdir()
+        (self.folder / 'profile.json').write_text(json.dumps(PROFILE), encoding='utf-8')
+        self.jobs = self.folder / 'jobs.txt'
+        self.addCleanup(fi.unlock_queue)  # before the folder goes: Windows won't delete an open file
+        for p in (mock.patch.object(tempfile, 'gettempdir', lambda: str(self.temp)), mock.patch.object(fi, 'RETRY_AFTER', (0, 0))):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def run_append(self, *answers, args=('--append',)):
+        """What the script prints, with SimplifyJobs answered as given and the other lists empty."""
+        self.sites(*answers)
+        said = io.StringIO()
+        with mock.patch.object(sys, 'argv', ['find_internships.py', '--folder', str(self.folder), *args]), mock.patch('sys.stdout', said):
+            with self.assertRaises(SystemExit) as stop:
+                fi.main()
+        return json.loads(said.getvalue()), stop.exception.code
+
+    def queue(self):
+        above, _, below = self.jobs.read_text(encoding='utf-8').partition('# done')
+        return above, below
+
+    def page(self, n, description, title='Software Engineering Intern'):
+        return f'https://careers.example.com/jobs/{n}', 200, job_page(title=title, description=description), None
+
+    def test_a_new_posting_that_rules_the_user_out_goes_below_done(self):
+        self.jobs.write_text('# done\n', encoding='utf-8')
+        out, code = self.run_append(
+            (fi.SOURCE, 200, [listing(1), listing(2, 'Data Science Intern'), listing(3, 'Data Analyst Intern'), listing(4, 'Backend Engineer Intern')], None),
+            self.page(1, SUMMER), self.page(2, SUMMER + ' Applicants must be U.S. citizens.', 'Data Science Intern'),
+            ('https://careers.example.com/jobs/3', 200, '<p>This position has been filled.</p>', None), ('https://careers.example.com/jobs/4', 403, '', None))
+        above, below = self.queue()
+        self.assertEqual((code, out['added_to_jobs_txt'], out['read'], out['not_read']), (0, 2, 3, 1))
+        self.assertEqual(out['ruled_out'], {'U.S. citizenship required': 1, 'posting closed': 1})
+        for n in (1, 4):  # fits; couldn't be read, so the pick decides
+            self.assertIn(f'jobs/{n} ', above)
+        self.assertRegex(below, r'jobs/2 .*\| skipped: U\.S\. citizenship required')
+        self.assertRegex(below, r'jobs/3 .*\| skipped: posting closed')
+
+    def test_a_job_with_other_dates_is_added_when_the_user_applies_despite_them(self):
+        early = self.page(1, AppliesDespiteDates.EARLY)
+        for setting, added in (('', 0), ('yes', 1)):
+            (self.folder / 'profile.json').write_text(json.dumps(dict(PROFILE, applyDespiteDates=setting)), encoding='utf-8')
+            self.jobs.write_text('', encoding='utf-8')
+            out, _ = self.run_append((fi.SOURCE, 200, [listing(1)], None), early)
+            self.assertEqual(out['added_to_jobs_txt'], added, setting)
+            self.assertEqual(self.queue()[0].count("| dates don't match"), added)
+            fi.unlock_queue()
+            for f in self.temp.glob('*.json'):  # the next run downloads the list again
+                f.unlink()
+
+    def test_nothing_is_added_without_simplifyjobs(self):
+        self.jobs.write_text('https://careers.example.com/jobs/9  # Contoso | Data Intern\n', encoding='utf-8')
+        before = self.jobs.read_bytes()
+        row = [{'company_name': 'Fabrikam', 'title': 'Data Intern', 'url': 'https://careers.example.com/jobs/5', 'locations': ['Springfield, IL'],
+                'date_posted': time.time(), 'season': 'Summer', 'active': True, 'is_visible': True}]
+        for args in (('--append',), ('--sort',)):
+            out, code = self.run_append((fi.SOURCE, 503, '', None), (fi.VANSH['url'], 200, row, None), args=args)
+            self.assertEqual((out['ok'], out['code'], code), (False, 'SIMPLIFYJOBS_DOWN', 6))
+            self.assertEqual(self.jobs.read_bytes(), before)
+
+    def test_a_copy_from_this_week_stands_in_for_a_list_that_is_down(self):
+        copy = self.temp / fi.SIMPLIFY_CACHE
+        copy.write_text(json.dumps([listing(1), listing(2, 'Data Science Intern', active=False)]), encoding='utf-8')
+        for days, code_wanted in ((2, 0), (fi.COPY_DAYS + 1, 6)):
+            self.jobs.write_text('', encoding='utf-8')
+            then = time.time() - days * 86400
+            os.utime(copy, (then, then))
+            out, code = self.run_append((fi.SOURCE, 503, '', None), self.page(1, SUMMER))
+            self.assertEqual(code, code_wanted, days)
+            if not code_wanted:
+                self.assertEqual(out['added_to_jobs_txt'], 1)  # the copy says the other one closed
+                self.assertEqual(out['sources_from_older_copy'], [{'source': fi.REPO, 'copy_from': dt.date.fromtimestamp(then).isoformat()}])
+
+
+HOLD_THE_QUEUE = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import find_internships as fi
+print(fi.lock_queue(sys.argv[2]), flush=True)
+sys.stdin.read()
+"""
+
+
+class PutsOtherDatesLast(FakesSites):
+    """Jobs whose dates don't fit (applyDespiteDates) wait behind every job whose dates do."""
+
+    def setUp(self):
+        super().setUp()
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.addCleanup(fi.unlock_queue)
+        self.jobs = Path(self.dir.name, 'jobs.txt')
+        self.profile = dict(PROFILE, applyDespiteDates='yes')
+        Path(self.dir.name, 'profile.json').write_text(json.dumps(self.profile), encoding='utf-8')
+
+    def line(self, n, company, role='Software Engineer Intern', tags='| fame 4'):
+        return f'https://careers.example.com/jobs/{n}  # {company} | {role} | Springfield, IL | posted 2026-12-0{n} {tags}'
+
+    def links(self):
+        return [l.split()[0][-1] for l in self.jobs.read_text(encoding='utf-8').split('# done')[0].splitlines() if l.strip()]
+
+    def test_the_queue_sorts_them_last_and_by_fame(self):
+        off = "| fame {} | dates don't match"
+        lines = [self.line(1, 'Contoso', tags=off.format(4)), self.line(2, 'Fabrikam', tags=off.format(1)), self.line(3, 'Northwind', tags='| fame 4'),
+                 self.line(4, 'Adatum', tags='| fame 2')]
+        self.assertEqual([l.split()[0][-1] for l in fi.sort_queue(lines, {})], ['4', '3', '2', '1'])
+
+    def test_a_job_skipped_for_its_dates_once_stays_in_the_queue(self):
+        rows = [{'id': f'A{n}', 'company': c, 'role': 'Software Engineer Intern', 'status': status, 'location': '', 'date_added': '2026-11-01',
+                 'posting_url': f'https://careers.example.com/jobs/{n}'} for n, c, status in ((1, 'Contoso', 'Skipped'), (2, 'Fabrikam', 'Skipped'), (3, 'Adatum', 'Submitted'))]
+        tag = "| fame 4 | dates don't match"
+        self.jobs.write_text('\n'.join([self.line(1, 'Contoso'), self.line(2, 'Fabrikam', tags=tag), self.line(3, 'Adatum', tags=tag)]) + '\n', encoding='utf-8')
+        with mock.patch.object(fi, 'cached_categories', dict), \
+                mock.patch.object(fi, 'tracker_index', lambda folder: {k: r for r in rows for k in fi.posting_keys(r['posting_url'])}):
+            fi.tidy(self.dir.name)
+        self.assertEqual(self.links(), ['2'])
+
+    def test_a_batch_takes_them_only_when_the_others_run_out(self):
+        pages = {1: AppliesDespiteDates.EARLY, 2: SUMMER, 3: SUMMER, 4: AppliesDespiteDates.EARLY}
+        for asked, taken in ((2, ['2', '3']), (4, ['2', '3', '1', '4'])):
+            with self.subTest(asked=asked):
+                names = {1: 'Contoso', 2: 'Fabrikam', 3: 'Adatum', 4: 'Tailspin'}
+                self.jobs.write_text('\n'.join(self.line(n, c) for n, c in names.items()) + '\n', encoding='utf-8')
+                self.sites(*((f'https://careers.example.com/jobs/{n}', 200,
+                              job_page(description=d, hiringOrganization={'@type': 'Organization', 'name': names[n]}), None) for n, d in pages.items()))
+                args = mock.Mock(jobs=str(self.jobs), pick=asked, out_dir=str(Path(self.dir.name, f'out{asked}')), refill=False,
+                                 profile=str(Path(self.dir.name, 'profile.json')))
+                said = io.StringIO()
+                with mock.patch('sys.stdout', said):
+                    fp.pick_batch(args, fp.user_status(self.profile), [], None)
+                out = json.loads(said.getvalue())
+                self.assertEqual([p['url'][-1] for p in out['picks']], taken)
+                self.assertEqual(sum("dates don't match" in s for s in out['summary']), len(taken) - 2)
+                marked = [l.split()[0][-1] for l in self.jobs.read_text(encoding='utf-8').splitlines() if fi.dates_off(l)]
+                self.assertEqual(marked, ['1'] if asked == 2 else ['1', '4'])
+                self.assertEqual(out['fetched'], 3 if asked == 2 else 4)  # each read once
+
+
+class SharesTheQueue(unittest.TestCase):
+    """Two batches at once: one picks at a time, and marks go onto jobs.txt as it is when they're written."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.jobs = Path(self.dir.name, 'jobs.txt')
+
+    def test_a_second_batch_waits_and_then_says_the_queue_is_busy(self):
+        self.jobs.write_text('', encoding='utf-8')
+        other = subprocess.Popen([sys.executable, '-B', '-c', HOLD_THE_QUEUE, str(Path(fi.__file__).parent), str(self.jobs)],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(fi.unlock_queue)
+        with other:
+            self.assertEqual(other.stdout.readline().strip(), 'True')
+            with mock.patch.object(fi, 'QUEUE_WAIT', 0.3):
+                self.assertFalse(fi.lock_queue(str(self.jobs)))
+                self.assertIsNone(fp.move_skips(str(self.jobs), {'https://careers.example.com/jobs/1': 'posting closed'}))
+            other.stdin.close()  # it ends
+            other.wait(20)
+        self.assertTrue(fi.lock_queue(str(self.jobs)))
+
+    def test_marks_keep_what_changed_meanwhile(self):
+        a, b, c, new = (f'https://careers.example.com/jobs/{n}  # Northwind Labs | Job {n}' for n in (1, 2, 3, 4))
+        self.jobs.write_text('\n'.join([new, b, '', '# done', a + ' | skipped: applied']) + '\n', encoding='utf-8')
+        fp.write_marks(str(self.jobs), {0: (a, 'picked 2026-12-27', None), 1: (b, 'picked 2026-12-27', None), 2: (c, None, 'posting closed')})
+        self.assertEqual(self.jobs.read_text(encoding='utf-8').splitlines(),
+                         [new, b + ' | picked 2026-12-27', '', '# done', a + ' | skipped: applied'])
+        fp.write_marks(str(self.jobs), {0: (b, None, 'posting closed')})
+        self.assertEqual(self.jobs.read_text(encoding='utf-8').splitlines(),
+                         [new, '', '# done', b + ' | skipped: posting closed', a + ' | skipped: applied'])
 
 
 if __name__ == '__main__':

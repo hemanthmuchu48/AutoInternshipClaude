@@ -35,7 +35,7 @@ Each page says what it tests in a comment at the top, and ends with what the fil
 
 - `profile`: changes to the made-up profile for this page only.
 - `values`: a CSS selector and what the field holds afterwards: a box's text, a list's chosen option. `radio:<name>` is the chosen radio button's value, `checked:` a checkbox, `text:` an element's text (a site's own dropdown), `pressed:` a drawn button's `aria-checked`.
-- `left` / `notLeft`: fields the report lists (or must not list) as left for Claude, by part of their label or note.
+- `left` / `notLeft`: fields the report lists (or must not list) as left for Claude, by part of their label or note. `required` / `notRequired`: left fields the report marks (or must not mark) with `*`.
 - `check`: fields the report flags with a Check line. `alreadyFilled`: boxes reported as already filled, with their value. `tidied`: boxes the fill tidied (Workday).
 
 ## Skill scripts and files kept in sync

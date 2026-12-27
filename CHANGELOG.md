@@ -5,6 +5,11 @@ Covers the extension and both Claude skills; lines starting with "Extension:" ar
 ## Unreleased
 Nothing yet.
 
+## 1.2.2 - 2026-12-27
+- Extension: fills Paycor and ADP MyJobs forms, and gives fewer wrong answers.
+- Extension: new setting, apply even when a job's dates don't match.
+- Checks new jobs before queueing them; two batches never share one.
+
 ## 1.2.1 - 2026-12-26
 - Extension: fills ADP, IBM, Siemens, Millennium, isolved Hire, TriNet Hire and ClearCompany forms.
 - Extension: full-time start dates use the month after you graduate.

@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Enrollment and follow-up questions</title>
+<link rel="stylesheet" href="test-page.css">
+</head>
+<body>
+<!-- Tests: "Are you enrolled ...?" is answered for the level it names: Yes for a bachelor's student only when the question
+     includes a bachelor's degree, or names no level. A notice beside the question that names other levels doesn't count.
+     A follow-up box between Yes and No (ClearCompany) isn't the question, which is the line before the choices. -->
+<h1>Fabrikam internship</h1>
+<div class="row"><span class="field-title">Are you currently enrolled in a PhD program? <span>*</span></span>
+  <div><div class="option-holder"><div><label class="inline"><input type="radio" name="phd" value="Yes"> Yes</label></div>
+    <div class="follow-up"><label for="when">Please indicate when you have/are expected to receive your PhD.</label><input id="when"></div>
+    <div><label class="inline"><input type="radio" name="phd" value="No"> No</label></div></div></div></div>
+<div class="row"><span class="field-title">Will you require sponsorship for a work visa in the future? <span>*</span></span>
+  <div><div class="option-holder"><div><label class="inline"><input type="radio" name="visa" value="Yes"> Yes</label></div>
+    <div class="follow-up"><label for="which">If yes, please say which one.</label><input id="which"></div>
+    <div><label class="inline"><input type="radio" name="visa" value="No"> No</label></div></div></div></div>
+<fieldset><legend>Are you currently enrolled in a graduate program?</legend><label><input type="radio" name="grad" value="Yes"> Yes</label><label><input type="radio" name="grad" value="No"> No</label></fieldset>
+<fieldset><legend>Are you currently enrolled in high school?</legend><label><input type="radio" name="hs" value="Yes"> Yes</label><label><input type="radio" name="hs" value="No"> No</label></fieldset>
+<fieldset><legend>Are you currently enrolled in a Bachelor's, Master's or PhD program?</legend><label><input type="radio" name="any" value="Yes"> Yes</label><label><input type="radio" name="any" value="No"> No</label></fieldset>
+<fieldset><legend>Are you currently enrolled in an undergraduate program?</legend><label><input type="radio" name="ug" value="Yes"> Yes</label><label><input type="radio" name="ug" value="No"> No</label></fieldset>
+<fieldset><legend>Are you currently enrolled in a degree program?</legend><label><input type="radio" name="degree" value="Yes"> Yes</label><label><input type="radio" name="degree" value="No"> No</label></fieldset>
+<fieldset><legend>We welcome Master's and PhD students. Are you currently enrolled at an accredited university?</legend><label><input type="radio" name="notice" value="Yes"> Yes</label><label><input type="radio" name="notice" value="No"> No</label></fieldset>
+<script type="application/json" id="expected">
+{
+  "values": {
+    "radio:phd": "No",
+    "radio:visa": "Yes",
+    "radio:grad": "No",
+    "radio:hs": "No",
+    "radio:any": "Yes",
+    "radio:ug": "Yes",
+    "radio:degree": "Yes",
+    "radio:notice": "Yes",
+    "#when": "",
+    "#which": ""
+  }
+}
+</script>
+</body>
+</html>
