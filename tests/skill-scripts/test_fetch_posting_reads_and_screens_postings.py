@@ -740,6 +740,59 @@ class PutsOtherDatesLast(FakesSites):
                 self.assertEqual(out['fetched'], 3 if asked == 2 else 4)  # each read once
 
 
+class LimitsNewSignIns(unittest.TestCase):
+    """UKG, Paycom and ClearCompany ask for a new sign-in for each company, so a batch takes two such jobs in all."""
+    UKG = 'https://recruiting2.ultipro.com/{}/JobBoard/1/OpportunityDetail?opportunityId=1'
+    LINKS = {'Contoso': UKG.format('CON1'), 'Fabrikam': 'https://www.paycomonline.net/v4/ats/web.php/portal/F/jobs/2',
+             'Adatum': 'https://adatum.rec.pro.ukg.net/ADA/JobBoard/3/OpportunityDetail?opportunityId=3',
+             'Tailspin': 'https://apply.clearcompany.com/tailspin?jobId=4', 'Litware': 'https://myjobs.adp.com/litware/cx/job-details?reqId=5',
+             'Wingtip': 'https://myjobs.adp.com/wingtip/cx/job-details?reqId=6', 'Proseware': 'https://careers.example.com/jobs/7',
+             'Humongous': 'https://careers.example.com/jobs/8'}
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.addCleanup(fi.unlock_queue)
+        self.jobs = Path(self.dir.name, 'jobs.txt')
+        self.jobs.write_text('\n'.join(f'{url}  # {c} | Software Engineer Intern | Springfield, IL | posted 2026-12-01 | fame 4' for c, url in self.LINKS.items()) + '\n', encoding='utf-8')
+        Path(self.dir.name, 'profile.json').write_text(json.dumps(PROFILE), encoding='utf-8')
+        self.leads_to = {}  # a company's own page -> where its form is
+
+    def pick(self, n, folder='one', refill=False):
+        """The companies picked and those held for their sign-in, with every posting left for the browser to read."""
+        fetched = []
+
+        def fetch_item(number, url, *rest):
+            fetched.append(url)
+            return {'url': url, 'ok': False, 'error': 'not read here', 'apply_url': self.leads_to.get(url)}, None
+        args = mock.Mock(jobs=str(self.jobs), pick=n, out_dir=str(Path(self.dir.name, folder)), refill=refill, profile=str(Path(self.dir.name, 'profile.json')))
+        said = io.StringIO()
+        with mock.patch.object(fp, 'fetch_item', fetch_item), mock.patch('sys.stdout', said):
+            fp.pick_batch(args, fp.user_status(PROFILE), [], None)
+        fi.unlock_queue()
+        out = json.loads(said.getvalue())
+        self.fetched = len(fetched)
+        return [p['company'] for p in out['picks']], [h.split(':')[0] for h in out['held'] if h.endswith('(2 UKG, Paycom or ClearCompany per batch)')]
+
+    def test_a_batch_takes_two_and_other_jobs_take_the_place_of_the_rest(self):
+        self.assertEqual(self.pick(5), (['Contoso', 'Fabrikam', 'Litware', 'Wingtip', 'Proseware'], ['Adatum', 'Tailspin']))
+        self.assertEqual(self.fetched, 5)  # the held ones aren't read
+
+    def test_a_refill_counts_what_the_batch_has(self):
+        self.pick(2)
+        self.assertEqual(self.pick(2, refill=True), (['Litware', 'Wingtip'], ['Adatum', 'Tailspin']))
+
+    def test_the_next_batch_that_day_takes_the_held_ones(self):
+        self.pick(5)
+        self.assertIn('| held: 2 UKG, Paycom or ClearCompany per batch', self.jobs.read_text(encoding='utf-8'))
+        self.assertEqual(self.pick(3, folder='two'), (['Adatum', 'Tailspin', 'Humongous'], []))
+        self.assertNotIn('held:', self.jobs.read_text(encoding='utf-8'))
+
+    def test_a_companys_own_page_that_leads_there_counts(self):
+        self.leads_to[self.LINKS['Proseware']] = self.UKG.format('PRO7')
+        self.assertEqual(self.pick(5), (['Contoso', 'Fabrikam', 'Litware', 'Wingtip', 'Humongous'], ['Adatum', 'Tailspin', 'Proseware']))
+
+
 class SharesTheQueue(unittest.TestCase):
     """Two batches at once: one picks at a time, and marks go onto jobs.txt as it is when they're written."""
 

@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Phone boxes that start on a country code</title>
+<link rel="stylesheet" href="test-page.css">
+</head>
+<body>
+<!-- Tests: phone boxes that hold only a country's code, "+1", before anyone types. They get the whole number with its code:
+     like the real component, the made-up ones take the first digits of a number typed without "+" for another country's
+     code. A box that goes back to "+1" is left, not filled, and so is somebody else's number. A box for the code itself
+     and a number already there stay as they are. -->
+<h1>Applying to Northwind Labs</h1>
+<div class="row"><input type="tel" class="intl" id="mobile" aria-label="Mobile Number" aria-describedby="mobile-help" placeholder="Phone Number" value="+1"><span id="mobile-help">Country code was added to the field.</span></div>
+<div class="row"><input type="tel" class="intl" id="home" labeltext="Home Phone Number" aria-label="Phone Number" placeholder="Phone Number" value="+1"></div>
+<div class="row"><label for="cell">Cell Phone*</label><input type="tel" class="stuck" id="cell" value="+1" required></div>
+<div class="row"><label for="work">Work Phone</label><input type="tel" class="intl" id="work" value="+1"></div>
+<div class="row"><label for="code">Phone country code</label><input type="tel" id="code" value="+1"></div>
+<div class="row"><label for="telephone">Telephone</label><input type="tel" id="telephone" value="+1 999 000 0000"></div>
+<script>
+for (const box of document.querySelectorAll('.intl')) {
+  box.addEventListener('input', () => {
+    const d = box.value.replace(/\D/g, '');
+    box.value = d.startsWith('1') && box.value.trim().startsWith('+') ? `+1 ${d.slice(1, 4)} ${d.slice(4, 7)} ${d.slice(7)}`.trim() : `+${d.slice(0, 2)} ${d.slice(2)}`;
+  });
+}
+document.querySelector('.stuck').addEventListener('input', (e) => { e.target.value = '+1'; });
+</script>
+<script type="application/json" id="expected">
+{
+  "values": {
+    "#mobile": "+1 123 000 0000",
+    "#home": "+1 123 000 0000",
+    "#cell": "+1",
+    "#work": "+1",
+    "#code": "+1",
+    "#telephone": "+1 999 000 0000"
+  },
+  "left": ["Cell Phone", "Work Phone"],
+  "required": ["Cell Phone"],
+  "notLeft": ["Mobile", "Home Phone", "country code", "Telephone"],
+  "alreadyFilled": { "Phone country code": "+1", "Telephone": "+1 999 000 0000" }
+}
+</script>
+</body>
+</html>

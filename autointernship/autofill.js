@@ -1857,6 +1857,17 @@
     return ph.replace(PHONE_EXAMPLE.test(ph) ? /\d/g : /[x9d]/gi, () => d[i++]);
   }
 
+  // ADP Workforce Now's phone boxes (react-phone-number-input) start on the country's code, "+1", which was taken for an
+  // answer already there, so the number was never filled in (Home Phone Number, and Mobile Number where you sign in). A
+  // box holding only a code is empty. It gets the whole number, code included: that component reads "(650) ..." typed
+  // without one as +65, Singapore. null: your number has no code and the box's isn't +1, so its country isn't known.
+  const codeOnly = (el) => el.type === 'tel' && /^\+ ?\d{1,3}$/.test(String(el.value || '').trim());
+  function phoneWithCode(phone, code) {
+    if (String(phone || '').trim().startsWith('+')) return phone;
+    const d = phoneDigits(phone);
+    return d && code.replace(/\D/g, '') === '1' ? `+1 ${d}` : null;
+  }
+
   // A list labeled only with a prompt ("Make a Selection": Paycom's race list, under its Ethnicity list) asks what
   // its options say: three or more races make it the race question.
   const PROMPT_LABEL = /^(make a selection|(please )?(select|choose)( one| an option)?|-+ ?(select|choose)( one)? ?-+)$/;
@@ -3074,9 +3085,13 @@
         const want = phoneDigits(p.phone);
         if (want && res && !res.yesno && phoneDigits(res.value) === want) res = { ...res, value: want };
       }
-      if (kind === 'text' && res && res.rule && res.rule.value === phoneValue) {
+      const phone = kind === 'text' && !!res && !!res.rule && res.rule.value === phoneValue;
+      const onlyCode = kind === 'text' && codeOnly(el) && (phone || !/\b(code|country|prefix)\b/.test(label)); // not a box for the code itself
+      if (phone) {
         const masked = maskedPhone(p.phone, el.placeholder) || (adpPhone(el) && phoneDigits(p.phone)); // ADP's has a country list beside it
-        if (masked) res = { ...res, value: masked };
+        const value = onlyCode ? phoneWithCode(p.phone, el.value) : masked;
+        if (value) res = { ...res, value };
+        else if (onlyCode) res = null;
       }
       // Paycor's pay amount goes with the period chosen beside it, which starts on Yearly: both are left.
       if (el.title === 'Amount' && el.closest('.gnewtonSectionClass')) res = null;
@@ -3087,7 +3102,7 @@
       }
       // Taleo's stray email (tidyStrayEmail): emptied, then the box is treated like any empty one below.
       if (TALEO && kind !== 'select' && hasValue(el)) tidyStrayEmail(el, raw, label, p, stats);
-      if (hasValue(el)) { // never overwrite (Workday's copied work descriptions, phone format, first name and Taleo's stray email aside)
+      if (hasValue(el) && !onlyCode) { // never overwrite (Workday's copied work descriptions, phone format, first name and Taleo's stray email aside)
         notePrefilled(stats, raw, kind === 'select' ? el.options[el.selectedIndex].text : el.value, res && res.rule && (res.rule.name || res.rule.same) ? res.value : null);
         continue;
       }
@@ -3105,7 +3120,7 @@
       const applied = !!res && apply(el, kind, res);
       if (applied && adpPhone(el)) await wait(100); // it draws the number itself
       if (applied && res.typed) await retypeQuietly(el, res.typed);
-      if (applied && hasValue(el, true) && !lostDecimal(el, res)) {
+      if (applied && hasValue(el, true) && !(onlyCode && codeOnly(el)) && !lostDecimal(el, res)) {
         noteFilled(el, stats, raw, kind === 'select' ? el.options[el.selectedIndex].text : el.value, res.nearest ? res.value : null);
         if (kind !== 'select') typed.push({ el, value: el.value, item: stats.fields[stats.fields.length - 1], label: entryLabel(el, raw), kind, required: isRequired(el, raw) });
         // Let the page take the value before the next box. Paylocity's address block (React) keeps one copy of the
@@ -3221,12 +3236,13 @@
     // older copy of the address: choosing a state emptied City (typed a moment before) on 3 of 5 fills. Typed now,
     // after the lists, it stays.
     // One that empties again is moved from Filled to Left, so the report doesn't claim it.
+    const kept = (t) => !!String(t.el.value || '').trim() && (t.el.value === t.value || !codeOnly(t.el)); // back to "+1" is emptied too
     for (const t of typed) {
-      if (!t.el.isConnected || String(t.el.value || '').trim()) continue;
+      if (!t.el.isConnected || kept(t)) continue;
       setValue(t.el, t.value);
       await settle();
       await retypeQuietly(t.el, t.value);
-      if (String(t.el.value || '').trim()) continue;
+      if (kept(t)) continue;
       const i = stats.fields.indexOf(t.item);
       if (i >= 0) { stats.fields.splice(i, 1); stats.filled--; }
       noteLeft(t.el, stats, t.label, t.kind, { required: t.required });
