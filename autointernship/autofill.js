@@ -178,6 +178,10 @@
     const of = (re) => options.find((o) => re.test(o.text));
     return of(PER_HOUR) && of(PER_YEAR) ? of(unit === 'hour' ? PER_HOUR : PER_YEAR) : null;
   };
+  // A pay box that takes a number alone ("in numbers only"). Your number goes there only when the question names your unit:
+  // "25" where a year's pay is meant would be read as a year's.
+  const NUMBERS_ONLY = /\b(numbers?|numeric|numerals|digits?)( values?)? only\b|\bonly (use |enter |type )?(numbers|digits|numerals)\b/;
+  const unitAsked = (p, label) => ({ hour: PER_HOUR, year: PER_YEAR })[payUnit(p)]?.test(label);
   const payNumber = (p) => {
     const n = String(p.salary || '').replace(/(\d),(?=\d{3}\b)/g, '$1').match(/\d+(\.\d+)?/g) || [];
     return n.length === 1 && payUnit(p) ? n[0] : null;
@@ -437,8 +441,22 @@
     if (fits.length > 1 && row.title && row.title.value) fits = fits.filter((e) => norm(e.title) === norm(row.title.value));
     return fits.length === 1 ? fits[0] : null;
   }
+  // Breezy's jobs and schools are rows of boxes with only a hint inside ("Company", "Title"), filled in from the resume. A
+  // resume without one of your jobs made the next row's empty Title the wrong job's, so a row's job is found by its company.
+  function breezyRow(el) {
+    const row = el.closest('li.experience');
+    const name = row && row.querySelector('.del-pos') && row.querySelector('input[type="text"][placeholder="Company"], input[type="text"][placeholder="School"]');
+    if (!name) return null;
+    return { kind: name.placeholder === 'Company' ? 'work' : 'education', name, title: row.querySelector('input[placeholder="Title"]'), at: [...row.parentElement.children].indexOf(row) };
+  }
   // undefined: not such a box. null: one with no answer in the profile, left for Claude.
   function avatureAnswer(p, label, el) {
+    const job = breezyRow(el);
+    if (job && el !== job.name) {
+      const e = avatureEntry(p, job) || {};
+      const value = el === job.title ? e.title : el.placeholder === 'Field of Study' ? e.field : '';
+      return value ? { value: String(value).trim(), yesno: null, lead: null, rule: null } : null;
+    }
     const asks = [/^start date$/, /^end date$/, /^location$/, /^is (this )?(your )?current (position|job|study)\??$/, /^completed\??$/, /^type of degree$/];
     const ask = asks.findIndex((re) => re.test(label));
     const row = ask < 0 ? null : avatureRow(el);
@@ -850,6 +868,14 @@
     return above ? [above, el.title].filter(Boolean).join(' - ') : el.title || '';
   }
 
+  // Breezy writes each question in a heading, linked to nothing, and can put a hint between it and the box: together they were
+  // too long for a label, and the sponsorship question had none.
+  function breezyLabel(el) {
+    const question = el.type === 'checkbox' || el.type === 'radio' ? null : el.closest('li.question');
+    const head = question && question.querySelector('h3');
+    return head ? cleanText(head) : '';
+  }
+
   // ADP Recruiting (Dojo's dijit) writes a plain <label> above each box, linked to nothing, and puts a second, read-only
   // box for its warning icon beside the real one, so the words around the box weren't found and every label was empty.
   // A question can come after a paragraph of law: then only the question is its label.
@@ -894,7 +920,7 @@
     const ids = el.getAttribute('aria-labelledby');
     if (ids) for (const id of ids.split(/\s+/)) { const n = byId(el, id); if (n) add(cleanText(n)); }
     let label = parts.join(' ');
-    if (!norm(label)) label = strayLabel(el) || dijitLabel(el) || paycorLabel(el);
+    if (!norm(label)) label = strayLabel(el) || dijitLabel(el) || paycorLabel(el) || breezyLabel(el);
     if (!norm(label)) label = el.getAttribute('data-question-title') || ''; // isolved Hire's two "how did you hear" lists share a label
     if (!norm(label)) label = nearbyText(el);
     if (!norm(label)) label = textBefore(el);
@@ -2229,14 +2255,16 @@
     return /^loading\b/i.test(shown) || looksEmpty(norm(shown)) ? saved : shown;
   }
 
-  // Lists a script draws over a native <select> it hides: select2 (IBM, Siemens and other Avature sites) and Chosen
-  // (TriNet Hire). The select is what the form sends, but on Avature it holds no choices until one is picked (they come
+  // Lists a script draws over a native <select> it hides: select2 (IBM, Siemens and other Avature sites), Chosen
+  // (TriNet Hire) and jQuery UI (BrassRing, see jqueryUiList). The select is what the form sends, but on Avature it holds no choices until one is picked (they come
   // from the server when the list opens or as you type), and setting Chosen's select alone leaves its box unchanged. So
   // the drawn list is worked like a person would, and the select tells whether the pick took. Chosen's own search box had
   // "Yes" typed into it and was reported as filled with nothing chosen.
   //   opener: what a press opens; rows(): the choices on show, [] when it wants typing first, null while they load;
   //   search(): its search box; whole(): every choice is on show, so there's nothing to search for; close()
+  //   open(), pick(row): only where a plain press on the opener or the row isn't enough
   function listSkin(sel) {
+    if (sel.classList.contains('ui-select')) return jqueryUiList(sel);
     const box = sel.nextElementSibling;
     if (!box) return null;
     const rowsOf = (nodes) => [...nodes].map((o) => ({ el: o, text: o.textContent.replace(/\s+/g, ' ').trim(), val: null }));
@@ -2274,6 +2302,45 @@
       };
     }
     return null;
+  }
+  // BrassRing's lists, both drawn by jQuery UI over <select class="ui-select">. Short ones are a button ("<id>-button") with
+  // its menu ("<id>-menu"); setting the select alone leaves the button on "Choose...". Long ones (Country, State) are a
+  // search box ("<id>-input") whose list ("<id>-input_listbox") comes from the server, 15 at a time, when the arrow beside
+  // it is pressed or as you type; the select has no other choices until then.
+  function jqueryUiList(sel) {
+    const button = byId(sel, `${sel.id}-button`);
+    const input = button ? null : byId(sel, `${sel.id}-input`);
+    const opener = button || input;
+    if (!sel.id || !opener) return null;
+    const list = () => { const l = byId(sel, button ? `${sel.id}-menu` : `${sel.id}-input_listbox`); return l && isVisible(l) ? l : null; };
+    const rows = () => {
+      const l = list();
+      const out = l ? [...l.querySelectorAll('.ui-menu-item:not(.ui-state-disabled)')].map((o) => ({ el: o.querySelector('.ui-menu-item-wrapper') || o, text: o.textContent.replace(/\s+/g, ' ').trim(), val: null })) : [];
+      return out.some((o) => !isPlaceholderOpt(o.text, o.val)) ? out : null;
+    };
+    return {
+      opener, rows, chosen: () => skinChosen(sel),
+      open: () => {
+        if (button) { press(button); return; }
+        // The site can set a search box up only once it has had the focus, which a background tab doesn't report.
+        try { input.focus({ preventScroll: true }); } catch (_) { /* ignore */ }
+        if (!document.hasFocus()) { input.dispatchEvent(new FocusEvent('focus')); input.dispatchEvent(new FocusEvent('focusin', { bubbles: true })); }
+        press(input.parentElement.querySelector('.ui-icon') || input);
+      },
+      // A press takes the row the mouse was last seen over, and a mouse that hasn't moved since the last press isn't seen
+      // again, so it moves onto the row first.
+      pick: (row) => {
+        const r = row.getBoundingClientRect();
+        const at = { clientX: Math.round(r.left + r.width / 2), clientY: Math.round(r.top + r.height / 2) };
+        row.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, view: window, clientX: at.clientX - 1, clientY: at.clientY }));
+        press(row, at);
+      },
+      search: () => input,
+      whole: () => { const o = rows(); return !!button || (!!o && o.length < 15); },
+      close: () => { if (!list()) return; if (button) press(button); else input.dispatchEvent(new FocusEvent('blur')); },
+      // State asks the server for the states of the country chosen above it, so it's worked after the other lists.
+      last: !!(input && input.hasAttribute('dependantfield')),
+    };
   }
   const skinChosen = (sel) => [...sel.selectedOptions].filter((o) => !isPlaceholderOpt(o.text, o.value)).map((o) => o.text.replace(/\s+/g, ' ').trim()).join('; ');
   // Avature repeats the choice inside the label for screen readers ("Country *Select an option").
@@ -2324,8 +2391,8 @@
   const searchWords = (v) => STATES[String(v).trim().toUpperCase()] || v;
 
   // A full mouse click, for widgets that open or choose on mousedown (React-Select) or on click (Workday).
-  function press(el) {
-    const o = { bubbles: true, cancelable: true, composed: true, button: 0, view: window };
+  function press(el, at = {}) {
+    const o = { bubbles: true, cancelable: true, composed: true, button: 0, view: window, ...at };
     el.dispatchEvent(new PointerEvent('pointerdown', o));
     el.dispatchEvent(new MouseEvent('mousedown', o));
     el.dispatchEvent(new PointerEvent('pointerup', o));
@@ -2446,7 +2513,7 @@
     const listId = icims ? `${icims.id}_dropdown-results` : null;
     const seen = skin ? skin.rows : () => openOptions(el, before, listId);
     if (el.tagName === 'BUTTON' || icims || skin) {
-      press(el);
+      if (skin && skin.open) skin.open(); else press(el);
     } else {
       press(box);
       // React-Select also opens on the down arrow, which works even when the browser window isn't focused.
@@ -2503,7 +2570,7 @@
     const list = listOf(options);
     if (!pick) { closeDropdown(d); await waitClosed(list); return { options: options ? optionTexts(options) : [], retry: !options }; }
     d.nearest = !!pick.nearest; // the report flags it
-    press(pick.el);
+    if (skin && skin.pick) skin.pick(pick.el); else press(pick.el);
     // Paylocity hides the chosen value while its input has focus, so the check below saw an empty box.
     if (d.box !== d.el && d.el.tagName === 'INPUT' && listWrapper(d.el)) try { d.el.blur(); } catch (_) { /* ignore */ }
     // Check it took: the box should now show the chosen option rather than its placeholder. Some show only
@@ -2877,8 +2944,9 @@
   // Boxes on an application page that aren't part of the application: isolved Hire's "Sign Up For Job Alerts" form got
   // your city and job title. And the search box of a list drawn by Chosen (see listSkin).
   // Nor the box that filters an open list on ADP Workforce Now, nor the one Paycor hides from people ("Fax Number") to catch
-  // programs that fill every box.
-  const NOT_THE_FORM = '#refer-widget, .refer-widget, .chosen-container, #select-filter-input, .nt-aux-contact';
+  // programs that fill every box. Nor BrassRing's dark mode switch, the search box over its long lists (see jqueryUiList),
+  // and its "Use my profile" box, which sends no resume at all.
+  const NOT_THE_FORM = '#refer-widget, .refer-widget, .chosen-container, #select-filter-input, .nt-aux-contact, #darkMode, #darkModeInput, .ui-filterable .ui-search-widget, #buildResume';
   // One box per digit of a code sent to you ("Digit 1 of 6", isolved Hire): yours to type, so not even listed as left.
   const CODE_DIGIT = /^(digit|character) \d+ of \d+$/;
 
@@ -2909,6 +2977,7 @@
     const groups = new Map();
     const checkGroups = new Map();
     const dropdowns = [];
+    const afterLists = []; // lists that depend on another one, for the end of the queue (see jqueryUiList)
     // SuccessFactors and Dayforce lists that are locked until an earlier one is chosen ("Address State / Province" opens
     // once "Address Country" has a value): tried after the other dropdowns, if they're open by then.
     const later = [];
@@ -3011,7 +3080,7 @@
         const res = el.multiple ? null : answerFor(p, norm(raw).slice(0, 300), hintsFor(el), el, 'select', counters);
         if (chosen) notePrefilled(stats, raw, chosen);
         else if (el.multiple) noteLeft(skin.opener, stats, raw, 'search list', { required: isRequired(el, raw) });
-        else dropdowns.push({ el: skin.opener, box: skin.opener, res, raw, skin, sel: el });
+        else (skin.last ? afterLists : dropdowns).push({ el: skin.opener, box: skin.opener, res, raw, skin, sel: el });
         continue;
       }
 
@@ -3095,6 +3164,10 @@
       }
       // Paycor's pay amount goes with the period chosen beside it, which starts on Yearly: both are left.
       if (el.title === 'Amount' && el.closest('.gnewtonSectionClass')) res = null;
+      if (kind === 'text' && res && NUMBERS_ONLY.test(label) && /\b(salary|pay|compensation|wage|rate)\b/.test(label)) {
+        const n = unitAsked(p, label) ? payNumber(p) : null;
+        res = n ? { ...res, value: n } : null;
+      }
       if (el.id === 'desiredSalaryId' && res) { const n = payNumber(p); res = n ? { ...res, value: n } : null; } // see payUnit
       if (kind === 'text' && WORK_COMPANY.test(el.id || '') && hasValue(el)) {
         const note = companyWithLocation(el);
@@ -3138,6 +3211,15 @@
     const FIELDS = `input, select, textarea, button[aria-haspopup="listbox"], sdf-multi-select, ${DRAWN}`;
     await walk(deepQuery(document, FIELDS));
 
+    // BrassRing takes files through a pop-up, so its page has no file box to list as left. The link goes once a file is in.
+    for (const [link, name] of [[document.querySelector('#applyFlow #resumewidget a#AddResumeLink'), 'Resume'], [document.querySelector('#applyFlow #clwidget a[title]'), 'Cover letter']]) {
+      if (!link || !isVisible(link)) continue;
+      const words = link.textContent.replace(/\s+/g, ' ').trim();
+      if (!/^add\b/i.test(words)) continue;
+      const head = link.closest('#resumewidget, #clwidget').querySelector('.requiredFieldIndicator');
+      noteLeft(link, stats, name, 'file', { required: !!head && isVisible(head), note: `press "${words}", then attach it to "${name} file (AutoInternship)" in the pop-up` });
+    }
+
     for (const radios of groups.values()) fillRadioGroup(radios, p, counters, stats);
     for (const boxes of checkGroups.values()) fillCheckboxGroup(boxes, p, counters, stats);
     for (const g of deepQuery(document, '[role="radiogroup"]')) await fillPillGroup(g, p, counters, stats);
@@ -3149,7 +3231,7 @@
     // Second pass: custom dropdowns, one at a time. Ones with no answer in your profile aren't even opened.
     // Once the queue is done, the locked SuccessFactors lists that have opened up since join it.
     let unlocked = false;
-    const runLists = async () => { for (; i < dropdowns.length || (!unlocked && later.length); i++) {
+    const runLists = async () => { dropdowns.push(...afterLists.splice(0)); for (; i < dropdowns.length || (!unlocked && later.length); i++) {
       if (i === dropdowns.length) {
         unlocked = true;
         await wait(500); // the site unlocks them after the earlier pick
@@ -3187,10 +3269,10 @@
 
     // Avature shows its job table once you say you have worked, and its school lists once you say you went to university:
     // whatever has come up since is walked too, up to three times, as an answer there can bring up more. ADP Workforce Now
-    // draws its address boxes once Country is chosen. ADP Recruiting shows its questions one by one, each after the one
+    // draws its address boxes once Country is chosen. BrassRing shows some questions after a Yes. ADP Recruiting shows its questions one by one, each after the one
     // before it has an answer, so there it goes on until one is left.
     const oneByOne = !!document.querySelector('.questionRow');
-    for (let round = 0; round < (oneByOne ? 60 : 3) && document.querySelector('.WizardFieldInput, .questionRow, #PersonalAddress_country'); round++) {
+    for (let round = 0; round < (oneByOne ? 60 : 3) && document.querySelector('.WizardFieldInput, .questionRow, #PersonalAddress_country, #applyFlow'); round++) {
       await wait(200); // the page's own script shows them
       const fresh = deepQuery(document, FIELDS).filter((el) => !met.has(el) && el.type !== 'hidden' && el.type !== 'file' && onShow(el));
       if (!fresh.length) break;

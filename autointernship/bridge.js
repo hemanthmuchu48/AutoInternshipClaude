@@ -57,8 +57,10 @@
     return out;
   }
 
-  // A frame has a form once it shows a few fields. Job postings without one get no button.
-  const hasForm = (roots = shadowRoots()) => pageFields(roots, 3).length >= 3;
+  // A frame has a form once it shows a few fields. Job postings without one get no button. BrassRing is one page from the
+  // posting to the last step, its sign-in and account forms included: only the application's own steps count there.
+  const BRASSRING = /(^|\.)brassring\.com$/.test(location.hostname);
+  const hasForm = (roots = shadowRoots()) => (!BRASSRING || !!document.querySelector('#applyFlow')) && pageFields(roots, 3).length >= 3;
 
   // Inline styles with "all: initial" first, so the site's own CSS can't restyle or hide our elements.
   const css = (el, s) => el.setAttribute('style', `all: initial; box-sizing: border-box; font: 13px/1.45 system-ui, sans-serif; ${s}`);
@@ -311,40 +313,62 @@
      A file box inside a component's shadow root has no reference in Claude's page tools, so its file upload
      tool can't reach it (SmartRecruiters' Resume box). Below each such box shown on the page goes a plain
      one of ours, named after its section ("Resume file (AutoInternship)"). A file put in ours is handed to
-     the site's box, the way a file you pick reaches it, and a line under it says whether the form shows it. */
+     the site's box, the way a file you pick reaches it, and a line under it says whether the form shows it.
+     BrassRing's "Add résumé/CV" and "Add cover letter" open a pop-up whose file box is in a frame, out of reach the same
+     way. The frame is from the same address as the page, so ours goes below it, in the pop-up. */
   const fileBoxes = new Map(); // the site's file box → ours
   let fileCount = 0;
+  // What BrassRing's pop-up is open for, by its own name for it. "profile" (Import Profile) reads the resume too. The one for
+  // a drawn signature isn't here, so it gets no box.
+  const POPUP_FILES = { resume: 'Resume', profile: 'Resume', coverletter: 'Cover letter', attachments: 'Attachment' };
+  const frameDoc = (frame) => { try { return frame.contentDocument; } catch (_) { return null; } }; // null: another site's frame
 
-  function placeFileBoxes(roots) {
-    // First drop ours whose site box is gone (the site redrew it), so a new one takes its name.
-    for (const [real, box] of fileBoxes) if (!real.isConnected) { box.wrap.remove(); fileBoxes.delete(real); }
+  // The site's file boxes Claude can't reach: { real, frame (for a pop-up's), name (if known), shown }.
+  function hiddenFileBoxes(roots) {
+    const out = [];
     for (const r of roots) {
       if (root && root.contains(outerHost(r.host))) continue;
-      for (const real of r.querySelectorAll('input[type="file"]')) {
-        let box = fileBoxes.get(real);
-        // r.host is the box's own component; the input itself is often hidden behind the component's label.
-        if (real.disabled || !r.host.getClientRects().length) { if (box) box.wrap.remove(); continue; }
-        if (!box) { box = makeFileBox(real); fileBoxes.set(real, box); }
-        if (!box.wrap.isConnected) {
-          const at = boxAnchor(real);
-          if (!box.named) nameFileBox(box, at);
-          if (at.parentElement && at !== document.body) at.after(box.wrap); else document.body.append(box.wrap);
-        }
-        // In case a file arrived without a change event (the upload tool sets files from outside the page).
-        handOver(box);
+      // r.host is the box's own component; the input itself is often hidden behind the component's label.
+      for (const real of r.querySelectorAll('input[type="file"]')) out.push({ real, frame: null, name: '', shown: !!r.host.getClientRects().length });
+    }
+    const frame = BRASSRING ? document.querySelector('iframe#profileBuilder') : null;
+    const doc = frame && frameDoc(frame);
+    const source = doc && doc.querySelector('#CalledFrom');
+    const name = source && POPUP_FILES[String(source.value).toLowerCase()];
+    if (name) for (const real of doc.querySelectorAll('input[type="file"]')) out.push({ real, frame, name, shown: !!frame.getClientRects().length });
+    return out;
+  }
+
+  function placeFileBoxes(roots) {
+    // First drop ours whose site box is gone (the site redrew it), so a new one takes its name. A box in a frame still says
+    // it's connected after the frame has closed.
+    const gone = (real, frame) => !real.isConnected || (!!frame && (!frame.isConnected || frameDoc(frame) !== real.ownerDocument));
+    for (const [real, box] of fileBoxes) if (gone(real, box.frame)) { box.wrap.remove(); fileBoxes.delete(real); }
+    for (const { real, frame, name, shown } of hiddenFileBoxes(roots)) {
+      let box = fileBoxes.get(real);
+      if (real.disabled || !shown) { if (box) box.wrap.remove(); continue; }
+      if (!box) { box = makeFileBox(real, frame); fileBoxes.set(real, box); }
+      if (!box.wrap.isConnected) {
+        const at = boxAnchor(real, frame);
+        if (!box.named) nameFileBox(box, at, name);
+        if (at.parentElement && at !== document.body) at.after(box.wrap); else document.body.append(box.wrap);
       }
+      // In case a file arrived without a change event (the upload tool sets files from outside the page).
+      handOver(box);
     }
   }
 
   // Ours goes just below the component, and outside any other component's children: one slotted into a
   // component (SmartRecruiters puts its file box inside a form-field component) would be laid out by it.
-  function boxAnchor(real) {
+  // For a box in a frame, just below the frame.
+  function boxAnchor(real, frame) {
+    if (frame) return frame;
     let h = outerHost(real);
     while (h.parentElement && h.parentElement.shadowRoot) h = h.parentElement;
     return h;
   }
 
-  function makeFileBox(real) {
+  function makeFileBox(real, frame) {
     const id = `autointernship-file-${++fileCount}`;
     const wrap = document.createElement('div');
     wrap.className = 'autointernship-file';
@@ -362,19 +386,18 @@
     css(status, 'display: block; margin-top: 4px; color: #555;');
     status.textContent = "A file put here goes to the form's box above.";
     wrap.append(label, input, status);
-    const box = { wrap, label, input, status, real, named: false, sent: '' };
+    const box = { wrap, label, input, status, real, frame, named: false, sent: '' };
     input.addEventListener('change', () => handOver(box));
     input.addEventListener('input', () => handOver(box));
     return box;
   }
 
   // The section's name: the nearest short text above the component that isn't a question of its own
-  // ("Resume"), else the box's own label, else "File".
-  function nameFileBox(box, at) {
+  // ("Resume"), else the box's own label, else "File". `name`: what it's for, when that's known already.
+  function nameFileBox(box, at, name = '') {
     const clean = (t) => (t || '').replace(/\s+/g, ' ').trim();
     const hasFields = (el) => el.matches(FIELDS) || !!el.querySelector(FIELDS) || subRoots(el).some((r) => r.querySelector(FIELDS));
-    let name = '';
-    search: for (let n = at, up = 0; n && n !== document.body && up < 6; n = n.parentElement, up++) {
+    search: for (let n = at, up = 0; !name && n && n !== document.body && up < 6; n = n.parentElement, up++) {
       for (let s = n.previousElementSibling; s; s = s.previousElementSibling) {
         if (s.closest('#autointernship, .autointernship-file') || /^(STYLE|SCRIPT|TEMPLATE|NOSCRIPT)$/.test(s.tagName) || !s.getClientRects().length) continue;
         if (hasFields(s)) break search;
@@ -425,15 +448,17 @@
     }
     box.status.textContent = `Handing ${names} to the form…`;
     // The site's box often empties itself once it has read the file, so whether it took it shows only in what
-    // the form displays: the file's name, somewhere in the component above ours.
-    const at = boxAnchor(box.real);
+    // the form displays: the file's name, somewhere in the component above ours. BrassRing shows it in the form itself and
+    // closes the pop-up, ours with it; reading a resume takes it a while.
+    const at = box.frame ? document.querySelector('#applyFlow') || document.createElement('div') : boxAnchor(box.real);
+    const limit = box.frame ? 20000 : 5000;
     const started = Date.now();
     const look = () => {
       if (box.sent !== key) return; // another file came since
       if (send.every((f) => deepText(at).includes(f.name))) {
         box.status.textContent = `The form shows ${names}.`;
         box.wrap.style.borderStyle = 'solid';
-      } else if (Date.now() - started < 5000) {
+      } else if (Date.now() - started < limit) {
         setTimeout(look, 300);
       } else {
         box.status.textContent = `Handed ${names} to the form, but the form doesn't show its name. Check it with a screenshot.`;

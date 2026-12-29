@@ -24,6 +24,7 @@
     "https://*.ns2cloud.com/*",
     "https://*.applytojob.com/*",
     "https://recruiting.paylocity.com/*",
+    "https://2000recruiting.paylocity.com/*",
     "https://jobs.dayforcehcm.com/*",
     "https://*.taleo.net/*",
     "https://jobs.dover.com/*",
@@ -46,7 +47,9 @@
     "https://workforcenow.adp.com/*",
     "https://recruiting.adp.com/*",
     "https://myjobs.adp.com/*",
-    "https://recruitingbypaycor.com/*"
+    "https://recruitingbypaycor.com/*",
+    "https://*.brassring.com/*",
+    "https://*.breezy.hr/*"
   ],
   "background": { "service_worker": "background.js" },
   "content_scripts": [
@@ -76,6 +79,8 @@
         "https://*.ns2cloud.com/portalcareer*",
         "https://*.applytojob.com/apply*",
         "https://recruiting.paylocity.com/Recruiting/Jobs/*",
+        "https://2000recruiting.paylocity.com/Recruiting/Jobs/*",
+        "https://2000recruiting.paylocity.com/recruiting/jobs/*",
         "https://jobs.dayforcehcm.com/*",
         "https://*.taleo.net/careersection/*",
         "https://*.tbe.taleo.net/*",
@@ -104,7 +109,11 @@
         "https://workforcenow.adp.com/mascsr/*/mdf/recruitment/*",
         "https://recruiting.adp.com/srccar/public/*",
         "https://myjobs.adp.com/*",
-        "https://recruitingbypaycor.com/career/*"
+        "https://recruitingbypaycor.com/career/*",
+        "https://*.brassring.com/TGnewUI/*",
+        "https://*.brassring.com/TGNewUI/*",
+        "https://*.brassring.com/tgnewui/*",
+        "https://*.breezy.hr/p/*"
       ],
       "js": ["bridge.js"],
       "all_frames": true,
