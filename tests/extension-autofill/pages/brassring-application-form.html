@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>BrassRing application form</title>
+<link rel="stylesheet" href="test-page.css">
+<style>
+.ui-selectmenu-button { display: inline-block; width: 280px; height: 24px; border: 1px solid #888; }
+.ui-icon { display: inline-block; width: 16px; height: 16px; background: #ccc; }
+.ui-menu { list-style: none; margin: 0; padding: 0; display: none; position: fixed; top: 0; left: 0; width: 280px; background: #fff; }
+.fieldcontain { margin: 8px 0; }
+.later { display: none; }
+</style>
+</head>
+<body>
+<!-- Tests: BrassRing's application steps. Its lists are drawn by jQuery UI over a <select>. A short one is a button with a
+     menu at the end of the page: a press takes the row the mouse was last seen over, and a mouse in the same spot as before
+     isn't seen, so each pick has to move onto its row. Country and State are search boxes whose choices come from the server,
+     15 at a time; State asks for the states of the chosen country, so it's worked after Country even when it comes first.
+     A question that shows up after a Yes is filled too. A pay box for a number alone is left unless it names the unit. A list for several answers is left. The resume and cover letter go in
+     through a pop-up, so their links are listed as left, with what to press. The dark mode switch, the search boxes and
+     "Use my profile" (which sends no resume) aren't questions. -->
+<span id="darkMode" role="checkbox" tabindex="0"><input type="checkbox" id="darkModeInput" name="Light-Dark Toggle"><label for="darkModeInput">Dark mode</label></span>
+<div id="applyFlow" role="region" aria-label="Apply">
+<div class="fieldcontain"><span class="requiredFieldIndicator">*</span><label id="profile_1_0_firstname_txt_0-label">First name</label>
+  <input type="text" name="profile_1_0_firstname_txt_0" id="profile_1_0_firstname_txt_0" aria-labelledby="profile_1_0_firstname_txt_0-label" aria-required="true"></div>
+<div class="fieldcontain"><label id="profile_7_0_city_txt_0-label">City/Town</label>
+  <input type="text" name="profile_7_0_city_txt_0" id="profile_7_0_city_txt_0" aria-labelledby="profile_7_0_city_txt_0-label"></div>
+<div class="fieldcontain"><span class="requiredFieldIndicator">*</span><label id="profile_10_0_state_slt_0_0-label">State/Region/Province/County</label>
+  <select name="profile_10_0_state_slt_0_0" id="profile_10_0_state_slt_0_0" aria-labelledby="profile_10_0_state_slt_0_0-label" class="ui-select" tabindex="-1" data-search><option value="">Choose...</option></select>
+  <div class="ui-filterable"><div class="ui-input-search"><input role="combobox" aria-autocomplete="list" aria-expanded="false" name="visible-input-profile_10_0_state_slt_0_0" aria-required="true" aria-labelledby="profile_10_0_state_slt_0_0-label" aria-owns="profile_10_0_state_slt_0_0-input_listbox" id="profile_10_0_state_slt_0_0-input" class="ui-search-widget" type="text" dependantfield="country"><span class="ui-icon"></span></div></div></div>
+<div class="fieldcontain"><span class="requiredFieldIndicator">*</span><label id="profile_9_0_country_slt_0_0-label">Country/Region</label>
+  <select name="profile_9_0_country_slt_0_0" id="profile_9_0_country_slt_0_0" aria-labelledby="profile_9_0_country_slt_0_0-label" class="ui-select" tabindex="-1" data-search><option value="">Choose...</option></select>
+  <div class="ui-filterable"><div class="ui-input-search"><input role="combobox" aria-autocomplete="list" aria-expanded="false" name="visible-input-profile_9_0_country_slt_0_0" aria-required="true" aria-labelledby="profile_9_0_country_slt_0_0-label" aria-owns="profile_9_0_country_slt_0_0-input_listbox" id="profile_9_0_country_slt_0_0-input" class="ui-search-widget" type="text"><span class="ui-icon"></span></div></div></div>
+<div class="fieldcontain"><label id="profile_11_0_homephone_txt_0-label">Home phone</label>
+  <input type="text" name="profile_11_0_homephone_txt_0" id="profile_11_0_homephone_txt_0" aria-labelledby="profile_11_0_homephone_txt_0-label"></div>
+
+<div id="resumewidget"><h3><span class="requiredFieldIndicator">*</span>Résumé/CV</h3><div>No résumé/CV selected.</div>
+  <a href="#0" id="AddResumeLink" title="Add résumé/CV">Add résumé/CV</a>
+  <fieldset><legend>Résumé / CV</legend><input type="checkbox" name="buildResume" id="buildResume"><label for="buildResume">Use my profile</label></fieldset></div>
+<div id="clwidget"><h3>Cover Letter</h3><a href="#0" title="Add cover letter">Add cover letter</a></div>
+
+<div class="fieldcontain"><span class="requiredFieldIndicator">*</span><label id="q_1_slt-label">Are you authorized to work in the United States?</label>
+  <select name="q_1_slt" id="q_1_slt" aria-labelledby="q_1_slt-label" class="ui-select" style="display: none"><option value="">Choose...</option><option>Yes</option><option>No</option></select></div>
+<div class="fieldcontain"><span class="requiredFieldIndicator">*</span><label id="q_2_slt-label">Will you need sponsorship for a work visa now or in the future?</label>
+  <select name="q_2_slt" id="q_2_slt" aria-labelledby="q_2_slt-label" class="ui-select" style="display: none"><option value="">Choose...</option><option>No</option><option>Yes</option></select></div>
+<div class="fieldcontain"><label id="q_3_slt-label">Gender</label>
+  <select name="q_3_slt" id="q_3_slt" aria-labelledby="q_3_slt-label" class="ui-select" style="display: none"><option value="">Choose...</option><option>Male</option><option>Female</option><option>I choose not to answer</option></select></div>
+<div class="fieldcontain"><label id="q_4_slt-label">Which office tour did you join?</label>
+  <select name="q_4_slt" id="q_4_slt" aria-labelledby="q_4_slt-label" class="ui-select" style="display: none"><option value="">Choose...</option><option>North</option><option>South</option></select></div>
+<div class="fieldcontain"><label id="q_8_txt-label">Desired salary, in numbers only</label><input type="text" id="q_8_txt" name="q_8_txt" aria-labelledby="q_8_txt-label"></div>
+<div class="fieldcontain"><label id="q_9_txt-label">Desired hourly rate (numbers only)</label><input type="text" id="q_9_txt" name="q_9_txt" aria-labelledby="q_9_txt-label"></div>
+<div class="fieldcontain"><label id="q_5_mslt-label">Which of these towns would you work in?</label>
+  <select name="q_5_mslt" id="q_5_mslt" aria-labelledby="q_5_mslt-label" class="ui-select multiselect" multiple style="display: none"><option>Springfield</option><option>Shelbyville</option></select></div>
+<div class="fieldcontain"><label>Are you willing to relocate?</label><fieldset><legend>Are you willing to relocate?</legend>
+  <input type="radio" name="q_6_opt" id="q_6-Yes" value="Yes"><label for="q_6-Yes">Yes</label>
+  <input type="radio" name="q_6_opt" id="q_6-No" value="No"><label for="q_6-No">No</label></fieldset></div>
+<div class="fieldcontain later" id="after-yes"><label id="q_7_slt-label">Are you at least 18 years old?</label>
+  <select name="q_7_slt" id="q_7_slt" aria-labelledby="q_7_slt-label" class="ui-select" style="display: none"><option value="">Choose...</option><option>Yes</option><option>No</option></select></div>
+</div>
+<div id="menuContainer" role="dialog"></div>
+<script>
+// A small stand-in for jQuery UI's menu, and for the button and the search box BrassRing puts over it.
+const menus = document.getElementById('menuContainer');
+function menu(id, take) {
+  const ul = document.createElement('ul');
+  ul.id = id; ul.className = 'ui-menu'; ul.setAttribute('role', 'listbox');
+  let last = {}, active = null;
+  const see = (e) => {
+    const li = e.target.closest('.ui-menu-item');
+    if (!li || (e.clientX === last.x && e.clientY === last.y)) return;
+    last = { x: e.clientX, y: e.clientY }; active = li;
+  };
+  ul.addEventListener('mousemove', see);
+  ul.addEventListener('mousedown', see);
+  ul.addEventListener('click', () => { if (active) take(active.textContent); });
+  menus.append(ul);
+  return {
+    ul, isOpen: () => ul.style.display === 'block',
+    show: (words) => { ul.innerHTML = words.map((w) => `<li class="ui-menu-item"><div class="ui-menu-item-wrapper">${w}</div></li>`).join(''); active = ul.firstElementChild; ul.style.display = words.length ? 'block' : 'none'; },
+    hide: () => { ul.style.display = 'none'; },
+  };
+}
+for (const sel of document.querySelectorAll('select.ui-select:not([data-search])')) {
+  const button = document.createElement('span');
+  button.id = sel.id + '-button'; button.className = 'ui-selectmenu-button'; button.tabIndex = 0; button.setAttribute('role', 'button');
+  button.textContent = 'Choose...';
+  sel.after(button);
+  const m = menu(sel.id + '-menu', (w) => { sel.value = [...sel.options].find((o) => o.text === w).value; button.textContent = w; m.hide(); sel.dispatchEvent(new Event('change')); });
+  button.addEventListener('click', () => (m.isOpen() ? m.hide() : m.show([...sel.options].map((o) => o.text))));
+}
+const COUNTRIES = [...'ABCDEFGHIJKLMNOPQRST'].map((c) => c + '-land').concat('United States Minor Outlying Islands', 'United States');
+const PLACES = { 'United States': ['Alabama', 'Alaska', 'Arizona', 'Arkansas', 'California', 'Colorado', 'Connecticut', 'Delaware', 'Florida', 'Georgia', 'Hawaii', 'Idaho', 'Illinois', 'Indiana'] };
+const country = document.getElementById('profile_9_0_country_slt_0_0');
+for (const sel of document.querySelectorAll('select[data-search]')) {
+  const input = document.getElementById(sel.id + '-input');
+  const m = menu(sel.id + '-input_listbox', (w) => { sel.innerHTML = `<option value="">Choose...</option><option value="${w}" selected>${w}</option>`; input.value = w; m.hide(); });
+  const ask = (term) => setTimeout(() => {
+    const all = sel === country ? COUNTRIES : PLACES[country.value] || [];
+    m.show(all.filter((w) => w.toLowerCase().includes(term.toLowerCase())).slice(0, 15));
+  }, 60);
+  input.nextElementSibling.addEventListener('click', () => ask(''));
+  input.addEventListener('input', () => ask(input.value));
+  input.addEventListener('blur', () => m.hide());
+}
+for (const r of document.querySelectorAll('[name=q_6_opt]')) r.addEventListener('change', () => { document.getElementById('after-yes').classList.toggle('later', !(r.checked && r.value === 'Yes')); });
+</script>
+<script type="application/json" id="expected">
+{
+  "values": {
+    "#profile_1_0_firstname_txt_0": "Alex",
+    "#profile_7_0_city_txt_0": "Springfield",
+    "#profile_9_0_country_slt_0_0": "United States",
+    "#profile_9_0_country_slt_0_0-input": "United States",
+    "#profile_10_0_state_slt_0_0": "Illinois",
+    "#profile_11_0_homephone_txt_0": "(123) 000-0000",
+    "#q_1_slt": "Yes",
+    "text:#q_1_slt-button": "Yes",
+    "#q_2_slt": "Yes",
+    "#q_3_slt": "Female",
+    "text:#q_3_slt-button": "Female",
+    "text:#q_4_slt-button": "Choose...",
+    "radio:q_6_opt": "Yes",
+    "text:#q_7_slt-button": "Yes",
+    "#q_8_txt": "",
+    "#q_9_txt": "25",
+    "checked:#darkModeInput": false,
+    "checked:#buildResume": false
+  },
+  "left": ["Desired salary, in numbers only", "Resume (press \"Add résumé/CV\", then attach it to \"Resume file (AutoInternship)\"", "Cover letter (press \"Add cover letter\"", "Which office tour", "Which of these towns"],
+  "notLeft": ["Dark mode", "Use my profile", "State", "Country"],
+  "required": ["Resume"],
+  "notRequired": ["Cover letter"]
+}
+</script>
+</body>
+</html>
