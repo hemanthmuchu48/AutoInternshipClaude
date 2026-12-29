@@ -4,6 +4,7 @@ Covers the extension and both Claude skills; lines starting with "Extension:" ar
 
 ## Unreleased
 - Extension: fills phone boxes that start with only "+1".
+- At most two UKG, Paycom or ClearCompany jobs per batch: fewer sign-ins.
 
 ## 1.2.2 - 2026-12-27
 - Extension: fills Paycor and ADP MyJobs forms, and gives fewer wrong answers.

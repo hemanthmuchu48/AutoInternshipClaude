@@ -4,7 +4,7 @@ Read this when the user asks to work through jobs.txt or gives several links.
 
 Use the subagent tool (Task or Agent, type `general-purpose`). Without one, follow "Without subagents" at the end. If you are ChatGPT or Codex, not Claude, read `references/chatgpt.md` first: it changes this run, and `spawn_agent` is your subagent tool.
 
-- **Keep this conversation small.** Never fill, fix, check or read a form page here: not one field, not when the user says "fill Northwind", not when a subagent couldn't read the form. Start one new filling subagent for it (step 6); if that one can't read the form either, it's `Needs you`. Your only browser work is making the tab group, reading the postings the fetch couldn't get (step 1), opening sign-in pages (step 2), and in Submit mode closing the AutoInternship report, clicking Submit and finding the confirmation (step 7).
+- **Keep this conversation small.** Never fill, fix, check or read a form page here: not one field, not when the user says "fill Northwind", not when a subagent couldn't read the form. Start one new filling subagent for it (step 6); if that one can't read the form either, it's `Needs you`. Your only browser work is making the tab group, reading the postings the fetch couldn't get (step 1), opening sign-in pages (step 2), and in Submit mode closing the AutoInternship report, clicking Submit and finding the confirmation (step 7). Check each click there with a short wait and `find` for what it should bring (the confirmation, an error, the next page's heading), in the same browser batch. Take a screenshot only when `find` shows none of these, as a call of its own.
 - **Read only what the step needs.** From the skill, read SKILL.md, this file, submitting.md (Fill all and Submit) and, before saving answers, profile.md; filling.md, tailoring.md and overleaf.md are for the subagents. Of a file, page or script's output, print only the lines the step uses. Never check or rewrite a subagent's resume, letter or drafted answers, and never look through other applications' folders or old copies of profile.json.
 - **profile.json as it is now is the user's answer.** When it differs from an old copy, an earlier application or one of its own saved answers, don't ask, don't hold a form, and don't tell a filler to leave the question: filling.md says which answer to use.
 - **Models.** Start filling and check subagents with the `sonnet` model when your subagent tool lets you choose (steps 4, 6 and 7). Tailoring subagents keep the default model.
@@ -30,6 +30,8 @@ Use the subagent tool (Task or Agent, type `general-purpose`). Without one, foll
    - ClearCompany (`clearcompany.com`)
    - ADP MyJobs (`myjobs.adp.com`, `recruiting.adp.com`; ADP Workforce Now isn't in it)
    - SuccessFactors forms on the same host (`career5.successfactors.eu`), or whose host you don't know yet
+
+   The pick call takes at most two jobs from UKG, Paycom and ClearCompany together, and holds the rest for a later batch. When the user asks for more of them, pass those links as links they gave (step 1).
 
    Run a group's applications one after another while the other sites' forms go on, with two on one company's site back to back. For each, once its resume is ready:
    1. Open its `apply_url`, or its link when it has none, in its own tab (`tabs_create_mcp`; the tab of a form in the group that was skipped takes it instead).
@@ -273,7 +275,8 @@ Browser work (filling.md has the rest): find fields with find or read_page and c
 reference, never by screen position, and never scroll by screen position. Before clicking a step button (Next,
 Save and Continue, iCIMS's step Submit), find it and "Close AutoInternship report" in one call, and when the
 close button is there, click it first (the report panel can cover buttons). At most one screenshot per page,
-as a call of its own, never inside a batch. Change a text box or text area that has text only with form_input:
+as a call of its own, never inside a batch: after a click, end the batch with a short wait and find for what the
+click should bring. Change a text box or text area that has text only with form_input:
 its reply names the value it replaced, which must be that box's old value. find can show a filled box as empty;
 never type into a box because of it. If a later read disagrees, form_input it once more: "previous" = your value
 means it held; another entry's value means the wrong box (put that one back too); else click it, ctrl+a, type

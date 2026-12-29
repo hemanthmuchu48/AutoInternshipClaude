@@ -9,8 +9,8 @@ Usage:
 --pick goes down the queue until N postings are ready for one batch: it passes over lines the user held or whose
 company is in profile.json's skipCompanies, whose site is in its skipSites, or that repeat a role picked today under another link, moves screen
 skips, titles of other kinds of role (roleTypes) or another term, and other links to a role already in the tracker
-below "# done", and holds a third posting from one company, a second from one iCIMS site, and one
-past an application limit its company states. The same call again with --refill refills a batch whose postings
+below "# done", and holds a third posting from one company, a second from one iCIMS site, a third on the sites that
+need a new sign-in for each company (NEW_SIGN_IN), and one past an application limit its company states. The same call again with --refill refills a batch whose postings
 dropped out later: it passes over what the earlier calls picked and counts them toward the limits. Without --refill,
 a folder that already holds an earlier batch's postings is refused. See pick_batch().
 
@@ -2318,9 +2318,25 @@ def apply_limit(description):
 # Tags the picker writes into a line's note, and rewrites on every run. Any other "held:" is the user's.
 # A pick from a company page names its iCIMS site ("picked 2026-11-20 iCIMS careers-northwind.icims.com"): the link
 # doesn't show it, and a refill later that day must not take a second posting from that site.
-AUTO_HELD = re.compile(r'\s*\|\s*held: (?:2 per company|one per iCIMS site|limit \d+(?: per \d+ days)?)(?=\s*(?:\||$))')
+AUTO_HELD = re.compile(r'\s*\|\s*held: (?:2 per company|one per iCIMS site|2 UKG, Paycom or ClearCompany per batch|limit \d+(?: per \d+ days)?)(?=\s*(?:\||$))')
 PICKED = re.compile(r'\s*\|\s*picked \d{4}-\d{2}-\d{2}(?: iCIMS [^\s|]+)?(?=\s*(?:\||$))')
 PICKED_PART = re.compile(r'picked (\d{4}-\d{2}-\d{2})(?: iCIMS (\S+))?$')
+
+
+# Signing in to one company here ends the sign-in at the one before (UKG, Paycom) or opens that one's application
+# instead (ClearCompany). So these forms wait for each other, and the user has to come back and sign in for each one:
+# up to 6 times in a batch (2026-12). Two per batch, all three together; the rest wait for a later batch. ADP MyJobs
+# isn't here, as one sign-in there covers every company, nor SuccessFactors, where only forms on one server clash.
+NEW_SIGN_IN = ['ultipro.com', 'ukg.net', 'paycomonline.net', 'clearcompany.com']
+SIGN_IN_COUNT = '.pick-sign-ins'  # in the batch's folder: how many it has, since the marks in jobs.txt only name the day
+
+
+def sign_ins_so_far(out_dir):
+    try:
+        with open(os.path.join(out_dir, SIGN_IN_COUNT), encoding='utf-8') as f:
+            return int(f.read().strip() or 0)
+    except (OSError, ValueError):
+        return 0
 
 
 def picked_on(parts, day):
@@ -2364,7 +2380,8 @@ def earlier_numbers(out_dir):
         return []
     nums = [int(m.group(1)) for f in os.listdir(out_dir) for m in [re.match(r'(\d+) ', f)] if m]
     try:
-        last = int(open(os.path.join(out_dir, PICK_NUMBER), encoding='utf-8').read().strip() or 0)
+        with open(os.path.join(out_dir, PICK_NUMBER), encoding='utf-8') as f:
+            last = int(f.read().strip() or 0)
     except (OSError, ValueError):
         last = 0
     return nums + ([last] if last else [])
@@ -2443,7 +2460,7 @@ def pick_batch(a, status, rows, tracker_note):
     Batches used to fetch and screen the top of jobs.txt, then sort out by hand, over several rounds, what the
     queue already said or what a title gives away: lines the user held or put on profile.json's skipCompanies,
     titles of other kinds of role (roleTypes) or another term, a third posting from one company, a second from
-    one iCIMS site. A call with links plus --jobs and no --limit screened the whole queue (~470 links in 10
+    one iCIMS site, a third that needs its own sign-in (NEW_SIGN_IN). A call with links plus --jobs and no --limit screened the whole queue (~470 links in 10
     minutes). Here each of those is decided before fetching, and the fetch stops at a.pick postings, so one call
     gives the batch. Postings the site wouldn't serve (Workday's 429s) count as picks: their own subagent reads
     them in the browser. Screen checks come extra, for the caller to judge.
@@ -2489,6 +2506,7 @@ def pick_batch(a, status, rows, tracker_note):
     tags, moved, held, passed = {}, {}, [], {}  # tags: line number -> the mark it gets
     picks, judge, taken, hosts, blocked = [], [], [], set(), set()
     attempts, ceiling = 0, max(15, 4 * a.pick)
+    sign_ins = sign_ins_so_far(a.out_dir)
     # A refill writes into the same folder: number after what's there, so its files and `order` follow the first
     # call's.
     counter = os.path.join(a.out_dir, PICK_NUMBER)
@@ -2586,6 +2604,9 @@ def pick_batch(a, status, rows, tracker_note):
         if host in hosts:
             hold(i, 'held: one per iCIMS site', who, 'one per iCIMS site')
             continue
+        if sign_ins >= 2 and fi.site_listed(url, NEW_SIGN_IN):
+            hold(i, 'held: 2 UKG, Paycom or ClearCompany per batch', who, '2 UKG, Paycom or ClearCompany per batch')
+            continue
         if i in later:
             item, p, number = later.pop(i)
         elif attempts >= ceiling:
@@ -2636,6 +2657,11 @@ def pick_batch(a, status, rows, tracker_note):
         if icims_host in hosts:
             hold(i, 'held: one per iCIMS site', who, 'one per iCIMS site')
             continue
+        if fi.site_listed(url, NEW_SIGN_IN) or fi.site_listed(item.get('apply_url'), NEW_SIGN_IN):  # a company's page can lead there
+            if sign_ins >= 2:
+                hold(i, 'held: 2 UKG, Paycom or ClearCompany per batch', who, '2 UKG, Paycom or ClearCompany per batch')
+                continue
+            sign_ins += 1
         tags[i] = f'picked {day}' + (f' iCIMS {icims_host}' if icims_host and icims_host != host else '')
         taken.append(name or url)
         add_role(here or fi.role_posting([company, name], [item.get('role')], place, url))
@@ -2647,6 +2673,8 @@ def pick_batch(a, status, rows, tracker_note):
     try:
         with open(counter, 'w', encoding='utf-8') as f:
             f.write(str(start + attempts))
+        with open(os.path.join(a.out_dir, SIGN_IN_COUNT), 'w', encoding='utf-8') as f:
+            f.write(str(sign_ins))
     except OSError:
         pass
 
