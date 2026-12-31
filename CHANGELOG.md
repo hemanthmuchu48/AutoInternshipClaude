@@ -3,9 +3,12 @@
 Covers the extension and both Claude skills; lines starting with "Extension:" are about the extension. The Chrome Web Store can skip versions. Downloads: [releases](https://github.com/pqthangv/AutoInternshipClaude/releases).
 
 ## Unreleased
+Nothing yet.
+
+## 1.2.3 - 2026-12-30
 - Extension: fills BrassRing (resume upload included) and Breezy forms.
-- Extension: fills phone boxes that start with only "+1".
-- Fewer sign-ins per batch, and Claude opens every sign-in page for you.
+- Extension: answers more school, GPA and graduation questions, and "+1" phone boxes.
+- Fewer sign-ins per batch, no repeated jobs, and forms always filled on Sonnet.
 
 ## 1.2.2 - 2026-12-27
 - Extension: fills Paycor and ADP MyJobs forms, and gives fewer wrong answers.

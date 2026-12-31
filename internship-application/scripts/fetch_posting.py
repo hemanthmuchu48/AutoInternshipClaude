@@ -2147,6 +2147,9 @@ def url_key(url):
     """A link reduced to what identifies the posting, so the same posting matches however it was copied."""
     u = urllib.parse.urlparse(str(url or '').strip().lower())
     ids = [v[0] for k, v in sorted(urllib.parse.parse_qs(u.query).items()) if ID_PARAM.search(k)]
+    short = next((k for k in fi.posting_keys(url) if k.startswith(('workable:', 'phenom:'))), None)
+    if short:  # the same job with and without the company or title in its link
+        return short
     return u.netloc.removeprefix('www.') + u.path.rstrip('/').removesuffix('/application').removesuffix('/apply') + ''.join(ids)
 
 

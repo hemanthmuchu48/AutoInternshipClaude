@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>School facts asked as questions</title>
+<link rel="stylesheet" href="test-page.css">
+<style>
+  .control { border: 1px solid #999; width: 420px; min-height: 38px; display: flex; }
+  .value { flex: 1; display: grid; }
+  .input { width: 300px; }
+  .input input { width: 100%; border: 0; }
+</style>
+</head>
+<body>
+<!-- Tests: the school, major, GPA and graduation date asked in whole sentences, mostly in big boxes; a GPA minimum (met,
+     missed, and two that aren't answered); "hours/week" for a saved "hours per week", and a longer saved answer with
+     "non-U.S." in it winning over a shorter one; look-alikes that must stay empty (a
+     career fair, high school, an explanation); and a place list with no placeholder (Greenhouse's Location), which must
+     be reported as filled once the place is chosen. -->
+<h1>Fabrikam: Data Intern</h1>
+<form>
+  <div class="row"><label for="attend">Which university or college are you attending right now? *</label><textarea id="attend"></textarea></div>
+  <div class="row"><label for="where">Where are you attending college? (Write out its name)</label><input id="where"></div>
+  <div class="row"><label for="major">What is your current major or area of study? *</label><textarea id="major"></textarea></div>
+  <div class="row"><label for="gpa">Please enter your overall Grade Point Average (GPA) *</label><textarea id="gpa"></textarea></div>
+  <div class="row"><label for="gpa-short">GPA:</label><textarea id="gpa-short"></textarea></div>
+  <div class="row"><label for="grad">What is your expected graduation date? E.g. (Spring 20XX) *</label><textarea id="grad"></textarea></div>
+  <div class="row"><label for="grad-when">When will you be graduating? Write the whole month and the year (e.g. March 2028).</label><input id="grad-when"></div>
+  <div class="row"><label for="grad-short">What is your planned graduation date? (MM/YY)</label><textarea id="grad-short"></textarea></div>
+  <div class="row"><label for="grad-year">When do you plan to graduate?</label>
+    <select id="grad-year"><option value="">Select...</option><option>Spring 2029</option><option>Spring 2030</option><option>Spring 2031</option></select></div>
+
+  <fieldset><legend>Is your GPA at least a 3.0 on a 4.0 scale? *</legend><label class="inline"><input type="radio" name="min-met" value="Yes"> Yes.</label><label class="inline"><input type="radio" name="min-met" value="No"> No.</label></fieldset>
+  <fieldset><legend>Do you have a cumulative GPA of 3.95 or higher?</legend><label class="inline"><input type="radio" name="min-missed" value="Yes"> Yes</label><label class="inline"><input type="radio" name="min-missed" value="No"> No</label></fieldset>
+  <fieldset><legend>Is your GPA in your major at least 3.5?</legend><label class="inline"><input type="radio" name="min-major" value="Yes"> Yes</label><label class="inline"><input type="radio" name="min-major" value="No"> No</label></fieldset>
+  <fieldset><legend>Is your GPA at least 3.2, or 3.5 for honors students?</legend><label class="inline"><input type="radio" name="min-two" value="Yes"> Yes</label><label class="inline"><input type="radio" name="min-two" value="No"> No</label></fieldset>
+
+  <fieldset><legend>Can you work 40 hours/week at our plant?</legend><label class="inline"><input type="radio" name="hours" value="Yes"> Yes</label><label class="inline"><input type="radio" name="hours" value="No"> No</label></fieldset>
+  <fieldset><legend>Can you work 40 hours/week from June 1 to August 20?</legend><label class="inline"><input type="radio" name="hours-dates" value="Yes"> Yes</label><label class="inline"><input type="radio" name="hours-dates" value="No"> No</label></fieldset>
+
+  <fieldset><legend>Did you ever work for Contoso?</legend><label class="inline"><input type="radio" name="worked" value="Yes"> Yes</label><label class="inline"><input type="radio" name="worked" value="No"> No</label></fieldset>
+  <fieldset><legend>Did you ever work for a non-U.S. company?</legend><label class="inline"><input type="radio" name="worked-abroad" value="Yes"> Yes</label><label class="inline"><input type="radio" name="worked-abroad" value="No"> No</label></fieldset>
+
+  <div class="row"><label for="fair">Which college career fair did you attend?</label><textarea id="fair"></textarea></div>
+  <div class="row"><label for="high-school">When will you be graduating high school?</label><textarea id="high-school"></textarea></div>
+  <div class="row"><label for="explain">If your graduation date has moved, please explain.</label><textarea id="explain"></textarea></div>
+
+  <div class="row"><label id="place-label" for="place">Location (City) *</label>
+    <div class="shell"><div class="control"><div class="value"><div class="input"><input id="place" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-labelledby="place-label" autocomplete="off"></div></div></div></div></div>
+</form>
+
+<script>
+  // The place list: empty until you type, then a list from "the server"; a pick shows beside the input, inside its wrapper.
+  const input = document.getElementById('place');
+  const box = document.querySelector('.value');
+  let list = null;
+  const close = () => { if (list) list.remove(); list = null; input.setAttribute('aria-expanded', 'false'); input.removeAttribute('aria-controls'); };
+  input.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); });
+  input.addEventListener('input', () => {
+    close();
+    if (!input.value) return;
+    setTimeout(() => {
+      close();
+      list = document.createElement('ul');
+      list.id = 'place-list';
+      list.className = 'options';
+      list.setAttribute('role', 'listbox');
+      for (const text of ['Springfield, Illinois, United States', 'Springfield, Missouri, United States']) {
+        const o = document.createElement('li');
+        o.setAttribute('role', 'option');
+        o.textContent = text;
+        o.addEventListener('click', () => {
+          let shown = box.querySelector('.chosen');
+          if (!shown) { shown = document.createElement('div'); shown.className = 'chosen'; box.prepend(shown); }
+          shown.textContent = text;
+          input.value = '';
+          close();
+        });
+        list.append(o);
+      }
+      document.querySelector('.shell').append(list);
+      input.setAttribute('aria-controls', 'place-list');
+      input.setAttribute('aria-expanded', 'true');
+    }, 400);
+  });
+</script>
+<script type="application/json" id="expected">
+{
+  "profile": { "savedAnswers": [{ "match": "40 hours per week", "answer": "Yes" }, { "match": "ever work for", "answer": "No" }, { "match": "work for a non-u.s.", "answer": "Yes" }] },
+  "values": {
+    "#attend": "Northwind University",
+    "#where": "Northwind University",
+    "#major": "Computer Science",
+    "#gpa": "3.9",
+    "#gpa-short": "3.9",
+    "#grad": "June 2030",
+    "#grad-when": "June 2030",
+    "#grad-short": "06/30",
+    "#grad-year": "Spring 2030",
+    "radio:min-met": "Yes",
+    "radio:min-missed": "No",
+    "radio:min-major": "",
+    "radio:min-two": "",
+    "radio:hours": "Yes",
+    "radio:hours-dates": "",
+    "radio:worked": "No",
+    "radio:worked-abroad": "Yes",
+    "#fair": "",
+    "#high-school": "",
+    "#explain": "",
+    "text:.chosen": "Springfield, Illinois, United States"
+  },
+  "left": ["Is your GPA in your major", "or 3.5 for honors", "from June 1 to August 20", "career fair", "graduating high school", "please explain"],
+  "notLeft": ["Location (City)"]
+}
+</script>
+</body>
+</html>

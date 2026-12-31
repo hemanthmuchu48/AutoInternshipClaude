@@ -585,6 +585,15 @@ class TellsPostingsApart(unittest.TestCase):
             self.assertEqual(fp.url_key(a), fp.url_key(b), a)
         self.assertTrue(fi.posting_keys(PAYCOR_JOB) & fi.posting_keys(PAYCOR_FORM))
 
+    def test_a_link_with_or_without_the_company_or_title_is_one_posting(self):
+        workable, phenom = 'https://apply.workable.com', 'https://careers.example.com/us/en/job'
+        for a, b, other in ((f'{workable}/j/A1B2C3D4E5', f'{workable}/northwind/j/A1B2C3D4E5/apply', f'{workable}/j/A1B2C3D4E6'),
+                            (f'{phenom}/R1234', f'{phenom}/R1234/Data-Intern', f'{phenom}/R1235/Data-Intern')):
+            self.assertEqual(fp.url_key(a), fp.url_key(b), a)
+            self.assertTrue(fi.posting_keys(a) & fi.posting_keys(b), a)
+            self.assertNotEqual(fp.url_key(a), fp.url_key(other), other)
+            self.assertFalse(fi.posting_keys(a) & fi.posting_keys(other), other)
+
 
 def listing(n, title='Software Engineering Intern', company='Northwind Labs', **extra):
     """A made-up SimplifyJobs listing."""
