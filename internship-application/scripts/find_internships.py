@@ -592,6 +592,11 @@ TRACKING = re.compile(r'(utm_[a-z]+|gh_src|source|src|ref|referrer|lever-source|
                       r'ats|icims|lang|locale|mobile|needsredirect)$')  # SimplifyJobs adds ?ats=successfactors, ?icims=1&lang=en-us
 
 
+# A Phenom careers page (careers.example.com/us/en/job/R1234/Data-Intern) works with and without the title at its end, and
+# lists carry both.
+PHENOM_JOB = r'/(?:global|[a-z]{2})/[a-z]{2}(?:[-_][a-z]+)?/job/([^/]*\d[^/]*)(?:/|$)'
+
+
 def posting_keys(url, company=None):
     """Every way to recognize one posting behind different links.
 
@@ -643,6 +648,13 @@ def posting_keys(url, company=None):
         s = re.search(r'^/[^/]+/(\d{6,})', path)  # /<Company>/<posting id>[-slug]
         if s:
             keys.add('smartrecruiters:' + s.group(1))
+    if host == 'apply.workable.com':  # /j/<code> and /<company>/j/<code>[/apply]
+        w = re.search(r'/j/([0-9a-f]{10})(?:/|$)', path)
+        if w:
+            keys.add('workable:' + w.group(1))
+    p = re.match(PHENOM_JOB, path)
+    if p:
+        keys.add(f'phenom:{host}:{p.group(1)}')
     if host == 'recruitingbypaycor.com':  # the posting and its form are two pages with the same ids
         p = re.search(r'(?:^|&)id=([0-9a-f]{32})(?:&|$)', query)
         if p:
