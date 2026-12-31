@@ -76,6 +76,28 @@
     return v;
   }
 
+  // The same typed in answer to a question ("When are you graduating? Please list the full month and year"): the month
+  // spelled out, or as "(MM/YY)" when the form asks for that. A whole date is left: the profile has no day.
+  function gradText(v, label) {
+    const [, m, y] = /\b(mm)? ?\/ ?(yy(?:yy)?)\b/.exec(label) || [];
+    const year = datePart(v, 'year');
+    const month = datePart(v, 'month');
+    if (/\bdd\b/.test(label)) return null;
+    if (m && year && month) return `${String(MONTHS.indexOf(month) + 1).padStart(2, '0')}/${y.length === 2 ? year.slice(2) : year}`;
+    const part = gradValue(v, label);
+    return part === v && year && month ? `${month} ${year}` : part;
+  }
+  // "Do you have at least a 3.0 GPA (out of 4.0)?": the profile's GPA against the one number asked for. Nothing for a GPA
+  // on another scale, or when the question holds more than one number.
+  function gpaAtLeast(p, label) {
+    const own = String(edu0(p).gpa || '');
+    const gpa = parseFloat(own);
+    const scale = own.split('/')[1];
+    const asked = label.replace(/\b(on|out of) (an? )?[45](\.0+)?(?!\.?\d)|\/ ?[45](\.0+)?(?!\.?\d)|\b[45](\.0+)?[- ](point )?scale\b/g, ' ').match(/\b[1-4](\.\d{1,2})?\b/g);
+    if (!(gpa > 0 && gpa <= 4.5) || (scale && parseFloat(scale) !== 4) || !asked || asked.length !== 1) return null;
+    return gpa >= Number(asked[0]) ? 'yes' : 'no';
+  }
+
   // One part of a school's start or end date ("Sep 2026", "2026-09", "09/2026"): the year for a year box,
   // the full month name for a month box, since month lists spell it out ("September") and "Sep" alone is
   // too short to match.
@@ -219,6 +241,7 @@
   // label without them (see matches()), and so does the now-or-later test here.
   const EXAMPLES = /\(\s*(e\.?\s?g\b\.?|i\.?\s?e\b\.?|(such as|for example|for instance|including|like)\b)[^)]*(\)|$)/g;
   const noExamples = (s) => s.replace(EXAMPLES, ' ').replace(/\s+/g, ' ').trim();
+  const noBrackets = (s) => noExamples(s).replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
   // Some forms put the examples in sentences of their own. T-Mobile asks "Do you now or will you in the future
   // require sponsorship of a visa for employment authorization in the United States? For example, are you
   // currently in the U.S. on an H-1B, F-1 OPT/CPT, TN, ... or an EAD issued in connection with an application for
@@ -633,12 +656,23 @@
     { re: /\b(select|provide|enter|indicate|name)\b[^?.]*\b(university|college|institution|school)\b[^?.]*\b(attend\w*|graduated|completed|enrolled)\b/, max: 200,
       clean: (l) => sentencesOf(l)[0] || l, only: (l) => !/\b(country|state|city|located|location|years?|date|when|gpa|majors?|minors?|high school|id|number|e-?mail|address|phone|website|professors?|advis[eo]rs?|references?|clubs?|courses?)\b/.test(sentencesOf(l)[0] || l),
       value: (p) => ((p.education || [])[0] || {}).school },
+    // "What college or university do you currently attend?", often a big box. Not a career fair at a university, or its type.
+    { re: /^(what|which)\b[^?.]*\b(university|college|institution|school)\b[^?.]*\b(attend(ing)?|enrolled)\b|^where\b[^?.]*\battend(ing)? (a |your )?(university|college|school)\b/, max: 110,
+      clean: (l) => sentencesOf(l)[0] || l, kinds: ['text', 'select', 'textarea'],
+      only: (l) => !/\b(country|state|city|located|location|years?|date|when|gpa|majors?|minors?|high school|secondary|previous(ly)?|parents?|events?|fairs?|sessions?|conferences?|workshops?|webinars?|hackathons?|clubs?|courses?|class(es)?|types?|kinds?|degrees?|programs?)\b/.test(sentencesOf(l)[0] || l),
+      value: (p) => edu0(p).school },
     // Paycor: "Completed / Graduated", "Incomplete / Qualification Not Earned" or "Incomplete / Still Attending".
     { re: /^qualification status$/, max: 40, kinds: ['select'], value: (p) => (stillStudying(p) ? 'still attending' : null), pick: (v, options) => options.find((o) => /\bstill attending\b/i.test(o.text)) || null },
     { key: 'edu.degree', re: /\bdegree\b|\bqualification\b/, max: 40, not: /\b(speciali[sz]ation|field|subject|major|discipline|area|do you|have you|minimum|require\w*|year|date)\b/, idx: 'education', field: 'degree', degree: true },
     { key: 'edu.minor', re: /\bminor\b/, max: 40, not: /\b(under|age|18|are you|parent|guardian)\b/, idx: 'education', field: 'minor' },
     { key: 'edu.field', re: /\bmajor\b|\bfield of study\b|\bdiscipline\b|\barea of study\b|\bconcentration\b|\bcourse of study\b|^subject$|\bspeciali[sz]ation of degree\b/, max: 50, idx: 'education', field: 'field' },
     { key: 'edu.gpa', re: /\bgpa\b|\bgrade point\b/, max: 40, idx: 'education', field: 'gpa' },
+    // The same two asked as a question, often in a big box ("What is your major or field of study?", "Please provide your
+    // current cumulative Grade Point Average (GPA)?"): your first school's.
+    { re: /^(what is|what's|(please )?(provide|enter|list|state|indicate)) your (current |college |university |undergraduate |intended |primary )*(major|(field|area|course) of study)( ?(or|\/) ?(major|discipline|(field|area|course) of study))?\W*$/, max: 90, clean: noBrackets, kinds: ['text', 'textarea', 'select'], value: (p) => edu0(p).field },
+    { re: /^((what is|what's|(please )?(provide|enter|list|state|indicate)) your )?(current |cumulative |overall |undergraduate |college |university )*(gpa|grade point average)\W*$/, max: 90, clean: noBrackets, kinds: ['text', 'textarea'], value: (p) => edu0(p).gpa },
+    { re: /\b(at least|minimum|or (higher|above|greater|better))\b.{0,60}\b(gpa|grade point)\b|\b(gpa|grade point)\b.{0,60}\b(at least|minimum|or (higher|above|greater|better))\b/, max: 160, yesno: true, kinds: ['select', 'radio'],
+      not: /\b(enrolled|pursuing|degree|majors?|graduat\w*|high school|authori[sz]\w*|sponsor\w*|maintain)\b/, value: gpaAtLeast },
     // Greenhouse asks for each school's dates in four boxes ("Start date month", "Start date year", "End date
     // month", "End date year"). Its work-history rows use the same labels, so these only apply inside the
     // education section. Claude used to fill all four by hand on every such form.
@@ -657,7 +691,12 @@
     { key: 'work.pcEndYear', re: NEVER, hint: /^employment end date field \d+ year$/, idx: 'work', field: 'end', part: datePart },
     // A note in brackets doesn't count toward the length: JazzHR asks "What is your expected year of graduation? (If
     // you have already graduated, please provide your year of graduation)".
-    { re: /\bgraduation (date|year|month|term|semester)\b|\byear of graduation\b|\bgrad(uation)? (year|date)\b|\bexpected (grad|graduation)\b|\bwhen (do|will) you graduate\b|\bgraduating (year|class)\b|\bclass of\b/, max: 70, clean: (l) => noExamples(l).replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim(), kinds: ['text', 'select', 'radio'], nearestDate: true, value: (p, label) => gradValue(p.expectedGraduation || edu0(p).end, label) },
+    { re: /\bgraduation (date|year|month|term|semester)\b|\byear of graduation\b|\bgrad(uation)? (year|date)\b|\bexpected (grad|graduation)\b|\bwhen (do|will) you graduate\b|\bgraduating (year|class)\b|\bclass of\b/, max: 70, clean: noBrackets, not: /\b(high|secondary) ?school\b/, kinds: ['text', 'select', 'radio'], nearestDate: true, value: (p, label) => gradValue(p.expectedGraduation || edu0(p).end, label) },
+    // The same asked as a question, also in a big box, where only a plain one counts ("What is your anticipated graduation
+    // date?", not "If your graduation date has changed, please explain").
+    { re: /\bwhen (are|will) you (be )?graduat(e|ing)\b|\bwhen do you (expect|plan|anticipate) (to graduate|on graduating)\b/, max: 90, clean: noBrackets, not: /\b(high|secondary) ?school\b/, kinds: ['select', 'radio'], nearestDate: true, value: (p, label) => gradValue(p.expectedGraduation || edu0(p).end, label) },
+    { re: /^(when (are|will) you (be )?graduat(e|ing)|when do you (expect|plan|anticipate) (to graduate|on graduating)|(what|when)( month| year|\/| and| or)* is your (anticipated |expected |estimated |planned |projected )?(college |university |undergraduate )?graduation (date|month|year))\b/, max: 110, clean: noBrackets,
+      not: /\b(high|secondary) ?school\b|\b(why|explain|describe)\b/, kinds: ['text', 'textarea'], value: (p, label) => gradText(p.expectedGraduation || edu0(p).end, label) },
 
     // Student and internship questions
     // "What year are you currently in school?" (28 Workday reports to 2026-12-09) too.
@@ -1113,9 +1152,9 @@
   }
 
   // The questions in a label: its sentences ending in "?", or the whole label when none does. Sentences end at
-  // ". ", "? " or "! ", also with closing quotes between ('benefit?” For ...'), not inside "U.S.", "e.g." or "3.0",
+  // ". ", "? " or "! ", also with closing quotes between ('benefit?” For ...'), not inside "(non-)U.S.", "e.g." or "3.0",
   // and not at "..." (text left out).
-  const ABBR_END = /(^|[\s(])([a-z]\.)+$|\b(etc|inc|ltd|co|corp|st|vs|no|jr|sr|dr|mr|mrs|ms|approx|dept)\.$/;
+  const ABBR_END = /(^|[\s(-])([a-z]\.)+$|\b(etc|inc|ltd|co|corp|st|vs|no|jr|sr|dr|mr|mrs|ms|approx|dept)\.$/;
   const CLOSE_QUOTE = /["”’']/;
   function sentencesOf(label) {
     const parts = [];
@@ -1165,7 +1204,10 @@
   const HEARD = /\bhow (?:did you|have you|you)(?: first)? (?:hear|heard|(?:learn|learned|learnt|find out|found out)(?= (?:about|of) (?:us|this|our|the (?:job|role|position|opening|opportunity|company|internship|program))\b))\b/g;
   // Some forms head the list only "Source" (ClearCompany) or "Source Type" (isolved Hire).
   const SOURCE = /^(applicant |application |candidate |recruitment |job )?source( type)?$/;
-  function savedAnswer(p, label) {
+  // "40 hours/week" is "40 hours per week". Not beside dates, where the question is about those.
+  const PER_WEEK = /\b(hours?|hrs?|days?) ?\/ ?(?:week|wk)\b/g;
+  function savedAnswer(p, asked) {
+    const label = MONTH_RE.test(asked) ? asked : asked.replace(PER_WEEK, '$1 per week');
     const usual = SOURCE.test(label) ? 'how did you hear' : label.replace(HEARD, 'how did you hear');
     return savedMatch(p, label) || (usual !== label ? savedMatch(p, usual) : null);
   }
@@ -2595,6 +2637,9 @@
         if (box) { d.el = el; d.box = box; }
       }
       if (typedBox && list && list.isConnected && isVisible(list)) return false;
+      // Greenhouse's Location box has no placeholder, so the wrapper found for it held the input alone and never the
+      // place chosen: the pick took, and the report said it was left. With a choice made, the wrapper shows it.
+      if (typedBox && d.box !== d.el && d.el.isConnected && !norm(shownText(d))) { const box = comboBox(d.el); if (box) d.box = box; }
       const shown = shownText(d);
       return !looksEmpty(shown) && (shown.includes(want.slice(0, 24)) || (bare(shown).length >= 2 && bare(want).includes(bare(shown))));
     };

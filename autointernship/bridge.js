@@ -20,6 +20,7 @@
   // The last two are ADP Workforce Now's: a step can hold nothing but its drawn lists and Yes/No buttons.
   const FIELDS = 'input:not([type=hidden]), select, textarea, button[aria-haspopup="listbox"], sdf-select-simple, sdf-radio-button';
   let root = null;   // our elements on the page, or null while the button isn't shown
+  let closeButton = null; // the report's ×
   let timer = null;
   let copy = null;   // the report's text copy beside the form (see placeCopy), or null
   let copyFields = []; // the fields on the page when the copy was made
@@ -93,6 +94,7 @@
     css(text, 'display: block; max-height: 50vh; overflow: auto; padding: 10px 30px 10px 12px; white-space: pre-wrap;');
 
     // An × in the top corner. The right padding above keeps the text from running under it.
+    // It's in the page only while the report shows: Claude's find lists hidden buttons too, and a click on one fails.
     const close = document.createElement('button');
     close.type = 'button';
     close.id = 'autointernship-report-close';
@@ -102,7 +104,8 @@
     css(close, 'position: absolute; top: 4px; right: 6px; width: 24px; height: 24px; cursor: pointer; text-align: center; font-size: 20px; line-height: 22px; color: #555;');
     close.addEventListener('click', hideReport);
 
-    panel.append(text, close);
+    panel.append(text);
+    closeButton = close;
     root.append(button, panel);
     attach();
     keeper.observe(document, { childList: true, subtree: true });
@@ -161,6 +164,7 @@
     removeCopy();
     const panel = root && root.querySelector('#autointernship-report');
     if (panel) panel.style.display = 'none';
+    if (closeButton) closeButton.remove();
   }
 
   async function run(button) {
@@ -232,6 +236,7 @@
     const value = reportText(r);
     panel.querySelector('#autointernship-report-text').shadowRoot.textContent = value;
     placeCopy(value);
+    panel.append(closeButton);
     panel.style.display = 'block';
   }
 
