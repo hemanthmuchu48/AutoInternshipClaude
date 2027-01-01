@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Cornerstone application form</title>
+<link rel="stylesheet" href="test-page.css">
+</head>
+<body>
+<!-- Tests: Cornerstone's application (csod.com). Its jobs and schools are tables whose ids only say where a box is
+     ("$resume-field_0_1_2_1": table 0, row 1, column 2, first date), and the site fills them from the resume in its own order:
+     each row's title and dates come from the job its Company box names, and a row naming no job of yours is left. The date
+     boxes want "05/2025" and keep it only once they lose the focus. The word "field" in the ids doesn't keep Degree empty.
+     A box for the employer's city stays empty. The levels beside skills are left. -->
+<h1>Northwind Labs: Data Intern</h1>
+<form>
+  <div class="row"><label for="contactDetails_phone">Phone *</label><input id="contactDetails_phone" type="Text" maxlength="30"></div>
+
+  <h2>Professional Experience</h2>
+  <div class="row"><label for="$resume-field_0_0_0">Company *</label><input id="$resume-field_0_0_0" type="Text" value="Fabrikam Research Lab"></div>
+  <div class="row"><label for="$resume-field_0_0_1">Job Title *</label><input id="$resume-field_0_0_1" type="Text"></div>
+  <div class="p-input-wrapper"><label for="$resume-field_0_0_2_1">Start Date</label><input id="$resume-field_0_0_2_1" type="text" placeholder="" aria-label=""></div>
+  <div class="p-input-wrapper"><label for="$resume-field_0_0_2_2">End Date</label><input id="$resume-field_0_0_2_2" type="text" placeholder="" aria-label=""></div>
+  <div class="row"><label for="$resume-field_0_0_3">City</label><input id="$resume-field_0_0_3" type="Text"></div>
+
+  <div class="row"><label for="$resume-field_0_1_0">Company *</label><input id="$resume-field_0_1_0" type="Text" value="Contoso"></div>
+  <div class="row"><label for="$resume-field_0_1_1">Job Title *</label><input id="$resume-field_0_1_1" type="Text"></div>
+  <div class="p-input-wrapper"><label for="$resume-field_0_1_2_1">Start Date</label><input id="$resume-field_0_1_2_1" type="text" placeholder="" aria-label=""></div>
+  <div class="p-input-wrapper"><label for="$resume-field_0_1_2_2">End Date</label><input id="$resume-field_0_1_2_2" type="text" placeholder="" aria-label=""></div>
+
+  <div class="row"><label for="$resume-field_0_2_0">Company *</label><input id="$resume-field_0_2_0" type="Text" value="Springfield Book Club"></div>
+  <div class="row"><label for="$resume-field_0_2_1">Job Title *</label><input id="$resume-field_0_2_1" type="Text"></div>
+
+  <h2>Education</h2>
+  <div class="row"><label for="$resume-field_1_0_0">Institution *</label><input id="$resume-field_1_0_0" type="Text"></div>
+  <div class="row"><label for="$resume-field_1_0_1">Degree *</label><select id="$resume-field_1_0_1" required>
+    <option value=""></option><option value="150">Associate's</option><option value="151">Bachelor's</option><option value="152">Master's</option></select></div>
+  <div class="row"><label for="$resume-field_1_0_2">Area of Study *</label><input id="$resume-field_1_0_2" type="Text"></div>
+
+  <h2>Skills</h2>
+  <div class="row"><label for="$resume-field_2_0_0">Skill *</label><input id="$resume-field_2_0_0" type="Text" value="Python"></div>
+  <div class="row"><label for="$resume-field_2_0_1">Type *</label><select id="$resume-field_2_0_1" required>
+    <option value=""></option><option value="1">Advanced</option><option value="2">Beginner</option></select></div>
+</form>
+<script>
+  // Its date box reads what was typed when it loses the focus, and empties itself when that isn't a month and a year.
+  for (const box of document.querySelectorAll('.p-input-wrapper input')) {
+    box.addEventListener('blur', () => { if (/^(0[1-9]|1[0-2])\/\d{4}$/.test(box.value)) box.dataset.kept = box.value; else box.value = ''; });
+  }
+</script>
+<script type="application/json" id="expected">
+{
+  "values": {
+    "#contactDetails_phone": "(123) 000-0000",
+    "#\\$resume-field_0_0_1": "Research Assistant",
+    "#\\$resume-field_0_0_2_1": "01/2025",
+    "#\\$resume-field_0_0_2_2[data-kept]": "04/2025",
+    "#\\$resume-field_0_0_3": "",
+    "#\\$resume-field_0_1_1": "Software Engineering Intern",
+    "#\\$resume-field_0_1_2_1[data-kept]": "05/2025",
+    "#\\$resume-field_0_1_2_2": "08/2025",
+    "#\\$resume-field_0_2_1": "",
+    "#\\$resume-field_1_0_0": "Northwind University",
+    "#\\$resume-field_1_0_1": "Bachelor's",
+    "#\\$resume-field_1_0_2": "Computer Science",
+    "#\\$resume-field_2_0_1": ""
+  },
+  "left": ["Job Title", "City", "Type"],
+  "notLeft": ["Start Date", "End Date", "Degree"]
+}
+</script>
+</body>
+</html>

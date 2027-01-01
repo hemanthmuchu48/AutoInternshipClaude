@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Work permit questions on a visa without sponsorship</title>
+<link rel="stylesheet" href="test-page.css">
+</head>
+<body>
+<!-- Tests: "Do you require work authorization?" for a student on F-1 who needs no sponsorship: a CPT permit could count or not,
+     so this and the question after it are left. -->
+<form>
+  <div><label for="permit">Do you require work authorization?</label>
+    <select id="permit"><option value="">Select</option><option>Yes</option><option>No</option></select></div>
+  <div><label for="kind">If yes, what kind? (If you do not need a visa, select Not applicable.)</label>
+    <select id="kind"><option value="">Select</option><option>CPT</option><option>OPT</option><option>Not applicable</option></select></div>
+</form>
+<script type="application/json" id="expected">
+{
+  "profile": { "needsSponsorship": "no", "needsSponsorshipForInternship": "no" },
+  "values": { "#permit": "Select", "#kind": "Select" },
+  "left": ["Do you require work authorization", "If yes, what kind"]
+}
+</script>
+</body>
+</html>

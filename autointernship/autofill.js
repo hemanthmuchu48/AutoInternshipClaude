@@ -213,6 +213,7 @@
   const EDU_SECTION = '[class*="education"]';
   // For rules matched only by a box's name or id (rule.hint), never by its label.
   const NEVER = /(?!)/;
+  const NOT_APPLICABLE = 'not applicable';
 
   // Paycom's "Institution Type" list offers High School, University, Graduate School and Other. A college or
   // university is "University", and a master's or doctorate there "Graduate School". Without this rule the
@@ -342,10 +343,20 @@
     return questionsOf(noExamples(label).replace(SPONSOR_NOTE, ' '))
       .some((q) => UNRESTRICTED.test(q) && !/\bwith (or|and|and\/or) without\b/.test(q));
   }
+  // "Do you require work authorization?" (Waymo) asks whether you need a permit, not whether you may work, so a citizen's
+  // "authorized to work" Yes was the wrong answer. Yes when you need sponsorship, No when you don't and have no visa.
+  // Someone with a visa who needs no sponsorship could mean either, so it's left.
+  const NEEDS_PERMIT = /\b(do|will|would) you( now| currently| also)* (require|need) (an? |any )?(\w+ ){0,2}(work (authori[sz]ation|permit)|authori[sz]ation to work)\b/;
+  const asksPermit = (label) => questionsOf(noExamples(label)).some((q) => NEEDS_PERMIT.test(q) && !/\bsponsor\w*/.test(q));
+  function permitAnswer(p) {
+    const need = yn(p.needsSponsorship);
+    return need === 'yes' ? 'yes' : need === 'no' && tempStatus(p) === false ? 'no' : null;
+  }
   // The answer to a work-authorization question. An unrestricted one takes No for a profile with a visa or permit, and
   // is left when the profile doesn't say which it is.
   function workAuthAnswer(p, label) {
     const may = yn(p.workAuthorized);
+    if (asksPermit(label)) return permitAnswer(p);
     if (asksUnrestricted(label)) {
       const temp = tempStatus(p);
       return temp === true ? 'no' : temp === false ? may : may === 'no' ? 'no' : null;
@@ -440,12 +451,15 @@
   // Avature's tables of jobs and schools (IBM, Siemens) number each box "<table>-<column>-<row>" and label it plainly
   // ("Start Date", "Location"), so whose date it is shows only in the row's other labels: a row
   // with a Company box is a job, one with a School box a school. A job's Location got your home city.
-  const AVATURE_CELL = /^(\d+)-\d+-(\d+)$/;
+  // Cornerstone's are tables too, with ids like "$resume-field_<table>_<row>_<column>"; a pair of dates adds "_1" and "_2".
+  const AVATURE_CELL = /^(\d+-)\d+-(\d+)$/;
+  const CORNERSTONE_CELL = /^(\$resume-field_\d+_)(\d+)_\d+(?:_[12])?$/;
+  const cellOf = (id) => AVATURE_CELL.exec(id || '') || CORNERSTONE_CELL.exec(id || '');
   function avatureRow(el) {
-    const m = AVATURE_CELL.exec(el.id || '');
+    const m = cellOf(el.id);
     if (!m) return null;
-    const table = [...document.querySelectorAll(`input[id^="${m[1]}-"], select[id^="${m[1]}-"], textarea[id^="${m[1]}-"]`)]
-      .map((c) => ({ c, row: (AVATURE_CELL.exec(c.id) || [])[2] })).filter((x) => x.row);
+    const table = [...document.querySelectorAll(`input[id^="${m[1]}"], select[id^="${m[1]}"], textarea[id^="${m[1]}"]`)]
+      .map((c) => ({ c, row: (cellOf(c.id) || [])[2] })).filter((x) => x.row);
     const cells = table.filter((x) => x.row === m[2]).map((x) => x.c);
     const find = (re) => cells.find((c) => re.test(labelFor(c)));
     const company = find(/^(company|employer)( name)?$/);
@@ -472,8 +486,24 @@
     if (!name) return null;
     return { kind: name.placeholder === 'Company' ? 'work' : 'education', name, title: row.querySelector('input[placeholder="Title"]'), at: [...row.parentElement.children].indexOf(row) };
   }
+  // Cornerstone fills its table from the resume, so a row's job or school is found by its name. Its dates are "05/2025".
+  const monthYear = (v) => {
+    const [y, m] = [datePart(v, 'year'), datePart(v, 'month')];
+    return y && m ? `${String(MONTHS.indexOf(m) + 1).padStart(2, '0')}/${y}` : '';
+  };
+  const ROW_CELLS = [[/^(job |position )?title$|^position$/, (e) => e.title], [/^start date$/, (e) => monthYear(e.start)], [/^end date$/, (e) => monthYear(e.end)],
+    [/^degree$/, (e) => e.degree], [/^(area|field) of study$|^major$/, (e) => e.field], [/^gpa$|^grade point average$/, (e) => e.gpa]];
+  function cornerstoneAnswer(p, label, el) {
+    const cell = CORNERSTONE_CELL.test(el.id || '') && ROW_CELLS.find(([re]) => re.test(label));
+    const row = cell && avatureRow(el);
+    if (!row) return undefined;
+    const value = cell[1](avatureEntry(p, row) || {});
+    return value ? { value: String(value).trim(), yesno: null, lead: null, rule: null } : null;
+  }
   // undefined: not such a box. null: one with no answer in the profile, left for Claude.
   function avatureAnswer(p, label, el) {
+    const cell = cornerstoneAnswer(p, label, el);
+    if (cell !== undefined) return cell;
     const job = breezyRow(el);
     if (job && el !== job.name) {
       const e = avatureEntry(p, job) || {};
@@ -718,6 +748,10 @@
     { re: /\byears of (\w+ )?experience\b|\bhow many years\b/, max: 70, not: /\b(with|using|in)\b/, value: (p) => p.yearsExperience },
     // A long notice after the question (IBM spells out whom it means) doesn't count toward the length.
     { re: /\bsponsor\w*/, max: 250, yesno: true, countryCheck: true, kinds: YESNO_KINDS, clean: (l) => { const t = sponsorText(l); return t.length > 250 ? questionsOf(t).join(' ') : t; }, only: isSponsorQuestion, value: sponsorQuestion },
+    // What follows "Do you require work authorization?": "If yes, what kind? (If you do not ... select Not Applicable.)"
+    { re: /^if (yes|so)\b[^?]{0,20}\b(what|which) (kind|type)\b/, max: 250, clean: (l) => l, only: (l) => /\b(work authori[sz]ation|visas?|sponsor\w*)\b/.test(l), kinds: ['select', 'radio'],
+      value: (p) => { const need = permitAnswer(p); return need === 'yes' ? p.workAuthDetails : need && NOT_APPLICABLE; },
+      pick: (v, options) => (v === NOT_APPLICABLE ? options.find((o) => /^(not applicable|n\/?a)\b/.test(norm(o.text))) || null : authYes(options.filter((o) => !isPlaceholderOpt(o.text, o.val)), true, v)) },
     { re: /\b(authori[sz]ed|eligible|permitted|entitled|legally able|allowed) to work\b|\b(authori[sz]ed|eligible) for employment\b|\b(work authori[sz]ation|authori[sz]ation to work)\b|\bright to work\b/, max: 250, not: SPONSOR_OUTSIDE_NOTE, yesno: true, countryCheck: true, auth: true, kinds: YESNO_KINDS, value: workAuthAnswer },
     { re: AGE_18, max: 300, yesno: true, kinds: YESNO_KINDS, only: ageQuestion, value: (p) => yn(p.atLeast18) },
     { re: AGE_16, max: 300, yesno: true, kinds: YESNO_KINDS, only: ageQuestion16, value: (p) => (yn(p.atLeast18) === 'yes' ? 'yes' : null) },
@@ -801,6 +835,7 @@
       if (n.nodeType === 3) { out += n.nodeValue + ' '; return; }
       if (n.nodeType !== 1 && n.nodeType !== 11) return;
       const tag = n.tagName;
+      if (n.nodeType === 1 && n.classList.contains('ada-unique-content')) return; // Waymo's: a code after each label ("Location 4380b37b"), out of sight
       if (tag === 'SELECT' || tag === 'TEXTAREA' || tag === 'OPTION' || tag === 'SCRIPT' || tag === 'STYLE' || tag === 'BUTTON' || tag === 'INPUT') return;
       if (tag === 'SLOT') {
         const shown = n.assignedNodes({ flatten: true }); // the slot's own children when nothing is passed in
@@ -930,6 +965,26 @@
     return asks.length ? asks[asks.length - 1] : t;
   }
 
+  // A SuccessFactors form can label every list "Please select one of the options" and put its question in a heading, in the
+  // table row above, linked to nothing. Only a short question counts: other headings there are paragraphs of law.
+  const LIST_PROMPT = /^please (select|choose) one of the options\.?$/;
+  function headingAbove(el) {
+    const row = el.closest('tr');
+    const above = row && row.previousElementSibling;
+    const head = above && !controlCount(above) ? above.querySelector('[role="heading"]') : null;
+    const t = head ? cleanText(head) : '';
+    return t.length <= 300 && /\?["”’')]*$/.test(t) ? t : '';
+  }
+
+  // Waymo asks each of a school's dates in an "MM" and a "YYYY" box under one "Start date" or "End date": named here the way
+  // Greenhouse's own four boxes are ("Start date month"), which the school date rules know.
+  function schoolDateLabel(el) {
+    const part = { MM: 'month', YYYY: 'year' }[el.placeholder];
+    const group = part && el.closest('.greenhouse-education .start-date, .greenhouse-education .end-date');
+    const l = group && group.querySelector('label');
+    return l ? `${cleanText(l)} ${part}` : '';
+  }
+
   // The field's label as written on the form. labelFor() is the lowercased version used for matching;
   // this one goes into the report so Claude can record each field by its real label.
   function rawLabel(el) {
@@ -958,7 +1013,8 @@
     if (aria && !codeAria && !roleAria) add(aria);
     const ids = el.getAttribute('aria-labelledby');
     if (ids) for (const id of ids.split(/\s+/)) { const n = byId(el, id); if (n) add(cleanText(n)); }
-    let label = parts.join(' ');
+    let label = schoolDateLabel(el) || parts.join(' ');
+    if (LIST_PROMPT.test(norm(label))) label = headingAbove(el) || label;
     if (!norm(label)) label = strayLabel(el) || dijitLabel(el) || paycorLabel(el) || breezyLabel(el);
     if (!norm(label)) label = el.getAttribute('data-question-title') || ''; // isolved Hire's two "how did you hear" lists share a label
     if (!norm(label)) label = nearbyText(el);
@@ -989,7 +1045,7 @@
   function hintsFor(el) {
     return [el.getAttribute('name'), el.id, el.getAttribute('data-automation-id'), el.getAttribute('data-qa'), el.getAttribute('data-testid')]
       .map(hintNorm)
-      .filter((h) => h && h.length < 80 && !/^\d+$/.test(h));
+      .filter((h) => h && h.length < 80 && !/^\d+$|^\$resume field\b/.test(h)); // Cornerstone's ids say nothing but "field"
   }
 
   function acToken(el) {
@@ -1257,7 +1313,7 @@
   }
   // The same for "authorized to work without restrictions?": a saved Yes to "authorized to work" matched its words too.
   function profileUnrestricted(p, label, hints, el, kind) {
-    if (!asksUnrestricted(label)) return false;
+    if (!asksUnrestricted(label) && !asksPermit(label)) return false;
     const rule = RULES.find((r) => (r.kinds || DEFAULT_KINDS).includes(kind) && matches(r, label, hints, el));
     return !!rule && rule.value === workAuthAnswer && countryOk(label, p) && !!workAuthAnswer(p, label);
   }
@@ -1511,6 +1567,11 @@
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
     if (!quiet) try { el.blur(); } catch (_) { /* ignore */ }
+    // Cornerstone's date box hands its date on only when it loses the focus, which a background tab doesn't report.
+    if (!quiet && !document.hasFocus() && el.closest('.p-input-wrapper')) {
+      el.dispatchEvent(new FocusEvent('blur'));
+      el.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+    }
   }
 
   // Sets a date box (placeholder "MM/DD/YYYY" and the like, see maskedDate) again, without focus, when it emptied
@@ -1630,6 +1691,11 @@
     }
     let v = res.yesno ? (res.yesno === 'yes' ? 'Yes' : 'No') : res.value;
     const t = (el.type || '').toLowerCase();
+    if (t === 'number') { // "MM" and "YYYY" boxes can be number boxes (Waymo's)
+      const part = partValue(v, el.placeholder);
+      if (part === false) return false;
+      v = part || v;
+    }
     if (t === 'number' && !/^-?\d+(\.\d+)?$/.test(v)) return false;
     if (t === 'date' || t === 'month') { v = toISODate(v, t); if (!v) return false; }
     else if (!t || t === 'text') {
@@ -2298,13 +2364,15 @@
   }
 
   // Lists a script draws over a native <select> it hides: select2 (IBM, Siemens and other Avature sites), Chosen
-  // (TriNet Hire) and jQuery UI (BrassRing, see jqueryUiList). The select is what the form sends, but on Avature it holds no choices until one is picked (they come
+  // (TriNet Hire), Tom Select (Waymo) and jQuery UI (BrassRing, see jqueryUiList). The select is what the form sends, but on Avature it holds no choices until one is picked (they come
   // from the server when the list opens or as you type), and setting Chosen's select alone leaves its box unchanged. So
   // the drawn list is worked like a person would, and the select tells whether the pick took. Chosen's own search box had
   // "Yes" typed into it and was reported as filled with nothing chosen.
   //   opener: what a press opens; rows(): the choices on show, [] when it wants typing first, null while they load;
   //   search(): its search box; whole(): every choice is on show, so there's nothing to search for; close()
   //   open(), pick(row): only where a plain press on the opener or the row isn't enough
+  //   words(res): what to type, one after another, where the search wants the option's exact words; none(): it says it
+  //   found nothing; strict: a tie between two options is left
   function listSkin(sel) {
     if (sel.classList.contains('ui-select')) return jqueryUiList(sel);
     const box = sel.nextElementSibling;
@@ -2330,6 +2398,31 @@
         search: () => { const open = pane(); return usable(open && open.querySelector('.select2-search__field')); },
         whole: () => { const o = rows(); return !!o && o.length > 0 && o.length < 10 && !pane().querySelector('.select2-results__option--load-more'); },
         close: () => { if (pane()) document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window })); },
+      };
+    }
+    if (sel.classList.contains('tomselected') && box.classList.contains('ts-wrapper')) {
+      const opener = box.querySelector('.ts-control');
+      const input = opener && opener.querySelector('input');
+      if (!input) return null;
+      const busy = () => box.classList.contains('loading');
+      // School and Degree have nothing in them until you type, so they don't open before that.
+      const rows = () => {
+        if (busy() || !box.classList.contains('focus')) return null;
+        const list = input.getAttribute('aria-expanded') === 'true' && byId(sel, input.getAttribute('aria-controls'));
+        return list ? rowsOf(list.querySelectorAll('.option[role="option"]')) : [];
+      };
+      return {
+        opener, rows, chosen: () => skinChosen(sel), search: () => usable(input), whole: () => false, strict: true,
+        none: () => !busy() && !!box.querySelector('.ts-dropdown .no-results'),
+        // "Bachelor of Science" finds no "Bachelor's Degree", nor "University of Illinois Urbana-Champaign" a name with a dash
+        // in it: a degree is looked up by its level, a school also without its last word.
+        words: (res) => {
+          const level = res.rule && res.rule.degree && variants(res.value, true).find((v) => /^(bachelor|master|associate|doctor)$/.test(v));
+          if (level) return [level];
+          const parts = String(res.value).trim().split(/\s+/);
+          return parts.length > 3 ? [res.value, parts.slice(0, -1).join(' ')] : [res.value];
+        },
+        close: () => { key(input, 'Escape'); input.blur(); },
       };
     }
     if (box.classList.contains('chosen-container')) {
@@ -2570,8 +2663,9 @@
     const turns = skin ? 6 : 0;
     let options = await waitFor(ready, icims || skin || sfList(el) ? 4000 : 800, turns);
     // On SmartRecruiters (whose lists these fills are new to) a tie between two different options is left:
-    // its location box offers "Springfield, IL, US" and "Springfield, MO, US" for "Springfield".
-    const strictTies = el.classList.contains('c-spl-input');
+    // its location box offers "Springfield, IL, US" and "Springfield, MO, US" for "Springfield". Waymo's school list names
+    // every campus ("Purdue University - Calumet"), and the first one was picked.
+    const strictTies = el.classList.contains('c-spl-input') || !!(skin && skin.strict);
     const choose = (o) => { const x = o && pickOption(o, res); return x && strictTies && tiedPick(o, res, x) ? null : x; };
     let pick = choose(options);
 
@@ -2590,15 +2684,21 @@
     const near = paged && pick && wants && !exact(pick) ? pick : null;
     if (near) pick = null;
     if (!pick && !res.pick && !res.yesno && ((el.tagName === 'INPUT' && !el.readOnly) || searchBox)) {
-      typeInto(searchBox || el, words);
-      if (searchBox || sfList(el)) (searchBox || el).dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, cancelable: true }));
       d.typed = true;
       d.search = searchBox;
       // After a near match, wait for an exact one: the first page stays on screen until the results come.
       const take = (o) => { const x = choose(o); return near && !exact(x) ? null : x; };
       // Suggestions fetched as you type take a while: Rippling's places showed after about 1.4 seconds.
       const limit = searchBox ? 5000 : 3000;
-      pick = await waitFor(() => { const o = seen(); if (o) options = o; return take(o); }, limit, turns);
+      const NONE = {};
+      for (const w of skin && skin.words ? skin.words(res) : [words]) {
+        typeInto(searchBox || el, w);
+        if (searchBox || sfList(el)) (searchBox || el).dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, cancelable: true }));
+        const began = Date.now(); // "No results" can be the last search's for a moment
+        pick = await waitFor(() => { const o = seen(); if (o) options = o; return take(o) || (skin && skin.none && Date.now() - began > 800 && skin.none() ? NONE : null); }, limit, turns);
+        if (pick === NONE) pick = null;
+        if (pick) break;
+      }
       if (!pick && near) {
         // No exact match anywhere ("Bachelor of Science" against "Bachelor's Degree"): the near option is still
         // the answer, so search for its own words to bring it back on screen.
@@ -2990,8 +3090,9 @@
   // your city and job title. And the search box of a list drawn by Chosen (see listSkin).
   // Nor the box that filters an open list on ADP Workforce Now, nor the one Paycor hides from people ("Fax Number") to catch
   // programs that fill every box. Nor BrassRing's dark mode switch, the search box over its long lists (see jqueryUiList),
-  // and its "Use my profile" box, which sends no resume at all.
-  const NOT_THE_FORM = '#refer-widget, .refer-widget, .chosen-container, #select-filter-input, .nt-aux-contact, #darkMode, #darkModeInput, .ui-filterable .ui-search-widget, #buildResume';
+  // and its "Use my profile" box, which sends no resume at all. Nor Waymo's "Job Alerts" sign-up, which got your name and
+  // email (its form is drawn like the application's, without the application's questions), and its lists' own search boxes.
+  const NOT_THE_FORM = '.call-to-action form.form-template:not(:has(.application-questions)), select.tomselected + .ts-wrapper, #refer-widget, .refer-widget, .chosen-container, #select-filter-input, .nt-aux-contact, #darkMode, #darkModeInput, .ui-filterable .ui-search-widget, #buildResume';
   // One box per digit of a code sent to you ("Digit 1 of 6", isolved Hire): yours to type, so not even listed as left.
   const CODE_DIGIT = /^(digit|character) \d+ of \d+$/;
 

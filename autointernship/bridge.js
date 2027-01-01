@@ -58,10 +58,12 @@
     return out;
   }
 
-  // A frame has a form once it shows a few fields. Job postings without one get no button. BrassRing is one page from the
-  // posting to the last step, its sign-in and account forms included: only the application's own steps count there.
-  const BRASSRING = /(^|\.)brassring\.com$/.test(location.hostname);
-  const hasForm = (roots = shadowRoots()) => (!BRASSRING || !!document.querySelector('#applyFlow')) && pageFields(roots, 3).length >= 3;
+  // A frame has a form once it shows a few fields. Job postings without one get no button. BrassRing (on its own address, or a
+  // company's: UBS) is one page from the posting to the last step, its sign-in and account forms included: only the
+  // application's own steps count there. Waymo's postings have a job-alerts form too, and the application comes later.
+  const BRASSRING = /^\/tgnewui\//i.test(location.pathname);
+  const FORM_MARK = BRASSRING ? '#applyFlow' : location.hostname === 'careers.withwaymo.com' ? '.application-questions' : '';
+  const hasForm = (roots = shadowRoots()) => (!FORM_MARK || !!document.querySelector(FORM_MARK)) && pageFields(roots, 3).length >= 3;
 
   // Inline styles with "all: initial" first, so the site's own CSS can't restyle or hide our elements.
   const css = (el, s) => el.setAttribute('style', `all: initial; box-sizing: border-box; font: 13px/1.45 system-ui, sans-serif; ${s}`);

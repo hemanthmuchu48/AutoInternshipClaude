@@ -3,9 +3,9 @@
 Covers the extension and both Claude skills; lines starting with "Extension:" are about the extension. The Chrome Web Store can skip versions. Downloads: [releases](https://github.com/pqthangv/AutoInternshipClaude/releases).
 
 ## Unreleased
+- Extension: fills Cornerstone, Waymo and UBS forms.
 - Finds more jobs: two more lists, and jobs listed under an old term.
-- The same job title in another city counts as a new job.
-- Reopened jobs come back, and sites that were down are tried again.
+- Same title in another city counts as new; reopened jobs come back.
 
 ## 1.2.3 - 2026-12-30
 - Extension: fills BrassRing (resume upload included) and Breezy forms.
