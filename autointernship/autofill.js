@@ -344,20 +344,32 @@
       .some((q) => UNRESTRICTED.test(q) && !/\bwith (or|and|and\/or) without\b/.test(q));
   }
   // "Do you require work authorization?" (Waymo) asks whether you need a permit, not whether you may work, so a citizen's
-  // "authorized to work" Yes was the wrong answer. Yes when you need sponsorship, No when you don't and have no visa.
-  // Someone with a visa who needs no sponsorship could mean either, so it's left.
+  // "authorized to work" Yes was the wrong answer. Your own saved answer ("require work authorization" = No) settles it, and
+  // what follows it ("If yes, what kind?"); without one, Yes with a visa or permit (CPT is one) or a need for sponsorship, else No.
   const NEEDS_PERMIT = /\b(do|will|would) you( now| currently| also)* (require|need) (an? |any )?(\w+ ){0,2}(work (authori[sz]ation|permit)|authori[sz]ation to work)\b/;
   const asksPermit = (label) => questionsOf(noExamples(label)).some((q) => NEEDS_PERMIT.test(q) && !/\bsponsor\w*/.test(q));
   function permitAnswer(p) {
-    const need = yn(p.needsSponsorship);
-    return need === 'yes' ? 'yes' : need === 'no' && tempStatus(p) === false ? 'no' : null;
+    const own = (p.savedAnswers || []).filter((a) => /\b(require|need)\b.*\b(work|permit)\b/.test(norm(a.match)) && !/sponsor/.test(norm(a.match)));
+    const said = /^(yes|no)\b/.exec(norm(own.length ? savedAnswer({ savedAnswers: own }, 'do you require work authorization?') : ''));
+    if (said) return said[1];
+    const temp = tempStatus(p);
+    return temp === true ? 'yes' : temp === false ? 'no' : null;
   }
-  // The answer to a work-authorization question. An unrestricted one takes No for a profile with a visa or permit, and
-  // is left when the profile doesn't say which it is.
+  // A saved answer of your own about restrictions ("without restriction" = Yes) settles that question, visa or not. One
+  // about being authorized in general doesn't: it matches the question's words too.
+  function savedUnrestricted(p, label) {
+    const own = (p.savedAnswers || []).filter((a) => /restrict|permanent|indefinite|unlimited/.test(norm(a.match)));
+    const said = /^(yes|no)\b/.exec(norm(own.length ? savedAnswer({ savedAnswers: own }, label) : ''));
+    return said && said[1];
+  }
+  // The answer to a work-authorization question. An unrestricted one takes your own saved answer about it, else No for a
+  // profile with a visa or permit, and is left when the profile doesn't say which it is.
   function workAuthAnswer(p, label) {
     const may = yn(p.workAuthorized);
     if (asksPermit(label)) return permitAnswer(p);
     if (asksUnrestricted(label)) {
+      const own = savedUnrestricted(p, label);
+      if (own) return own;
       const temp = tempStatus(p);
       return temp === true ? 'no' : temp === false ? may : may === 'no' ? 'no' : null;
     }
@@ -493,16 +505,32 @@
   };
   const ROW_CELLS = [[/^(job |position )?title$|^position$/, (e) => e.title], [/^start date$/, (e) => monthYear(e.start)], [/^end date$/, (e) => monthYear(e.end)],
     [/^degree$/, (e) => e.degree], [/^(area|field) of study$|^major$/, (e) => e.field], [/^gpa$|^grade point average$/, (e) => e.gpa]];
-  function cornerstoneAnswer(p, label, el) {
-    const cell = CORNERSTONE_CELL.test(el.id || '') && ROW_CELLS.find(([re]) => re.test(label));
-    const row = cell && avatureRow(el);
+  // TikTok and ByteDance draw each job, school and project as a card, also read from the resume. A project's "Title" got a job's.
+  const CARD = '.resumeEditForm-item, [class*="apply-form-array-card__"]';
+  function cardRow(el) {
+    const card = el.closest(CARD);
+    if (!card) return null;
+    const read = (c) => {
+      const boxes = [...c.querySelectorAll('input')].map((b) => ({ b, label: labelFor(b) }));
+      const name = boxes.find((x) => /^(company|school|project) name$/.test(x.label));
+      const title = boxes.find((x) => x.label === 'title');
+      return name && { kind: { c: 'work', s: 'education', p: 'projects' }[name.label[0]], name: name.b, title: title && title.b };
+    };
+    const own = read(card);
+    return own && { ...own, at: [...document.querySelectorAll(CARD)].filter((c) => (read(c) || {}).kind === own.kind).indexOf(card) };
+  }
+  function rowAnswer(p, label, el) {
+    const card = cardRow(el);
+    if (card && card.kind === 'projects') return null;
+    const cell = (card || CORNERSTONE_CELL.test(el.id || '')) && ROW_CELLS.find(([re]) => re.test(label));
+    const row = cell && (card || avatureRow(el));
     if (!row) return undefined;
     const value = cell[1](avatureEntry(p, row) || {});
     return value ? { value: String(value).trim(), yesno: null, lead: null, rule: null } : null;
   }
   // undefined: not such a box. null: one with no answer in the profile, left for Claude.
   function avatureAnswer(p, label, el) {
-    const cell = cornerstoneAnswer(p, label, el);
+    const cell = rowAnswer(p, label, el);
     if (cell !== undefined) return cell;
     const job = breezyRow(el);
     if (job && el !== job.name) {
@@ -596,7 +624,7 @@
   const isOwn = (rule) => !!(rule.name || rule.same || rule.home || rule.url || rule.idx === 'work' || rule.value === phoneValue);
 
   function inEntry(label, hints, el) {
-    if (avatureRow(el)) return true;
+    if (avatureRow(el) || cardRow(el)) return true;
     const name = el.getAttribute('name') || el.id || '';
     if (ICIMS_FIELD.test(name)) return !ICIMS_ADDRESS.test(name);
     const section = el.closest('.rcmFormSection');
@@ -985,6 +1013,17 @@
     return l ? `${cleanText(l)} ${part}` : '';
   }
 
+  // TikTok and ByteDance write each question in the head of the form item around its box. On ByteDance nothing links the two,
+  // and the <label> around the box itself holds only its hint ("Please enter").
+  function formItemLabel(el) {
+    if (el.type === 'checkbox' || el.type === 'radio') return '';
+    if (el.type === 'file') return el.closest('[class*="uploadResume"]') ? 'Resume' : '';
+    const item = el.closest('.ud-formily-item, .atsx-form-item');
+    const head = item && [...item.children].find((c) => c.matches('.ud-formily-item-label, .atsx-form-item-label'));
+    const l = head && (head.querySelector('.ud-formily-item-label-content') || head.querySelector('label'));
+    return l ? cleanText(l) + (l.matches('.atsx-form-item-required') ? ' *' : '') : '';
+  }
+
   // The field's label as written on the form. labelFor() is the lowercased version used for matching;
   // this one goes into the report so Claude can record each field by its real label.
   function rawLabel(el) {
@@ -1013,7 +1052,7 @@
     if (aria && !codeAria && !roleAria) add(aria);
     const ids = el.getAttribute('aria-labelledby');
     if (ids) for (const id of ids.split(/\s+/)) { const n = byId(el, id); if (n) add(cleanText(n)); }
-    let label = schoolDateLabel(el) || parts.join(' ');
+    let label = schoolDateLabel(el) || formItemLabel(el) || parts.join(' ');
     if (LIST_PROMPT.test(norm(label))) label = headingAbove(el) || label;
     if (!norm(label)) label = strayLabel(el) || dijitLabel(el) || paycorLabel(el) || breezyLabel(el);
     if (!norm(label)) label = el.getAttribute('data-question-title') || ''; // isolved Hire's two "how did you hear" lists share a label
@@ -1169,7 +1208,7 @@
   const BOARD_ANSWER = /^(an? )?((online|internet|external) )?(job (boards?|sites?|postings?|search)|internet|online)( (web ?)?sites?| search| postings?)?$/;
   const OTHER_SOURCES = [/\b(indeed|glassdoor|handshake|linked ?in|monster|zip ?recruiter|dice|simply ?hired|career ?builder)\b/,
     /\b(web ?sites?|(careers?|company) (site|page)|internet|online)\b/, /^others?\b/];
-  const PERSON_SOURCE = /\b(refer\w*|employees?|agency|agencies|staffing|recruit\w*|former|friends?|family)\b/;
+  const PERSON_SOURCE = /\b(refer\w*|employees?|agency|agencies|staffing|recruit\w*(?! (web ?)?sites?\b)|former|friends?|family)\b/;
 
   // options: [{ text, val, ...anything }] → best option or null
   function pickOption(options, res) {
@@ -1256,8 +1295,8 @@
   // When several match, the longest phrase wins: it's the most specific ("gpa 3.0 or higher" = Yes over
   // "cumulative gpa" = 4.0 for "Is your cumulative GPA 3.0 or higher?").
   // "How did you hear about us?" is also asked as "Please tell us how you heard about this position", "How did you learn
-  // about this position?" and "How did you find out about us?". Read as the usual wording when no answer matches as it stands.
-  const HEARD = /\bhow (?:did you|have you|you)(?: first)? (?:hear|heard|(?:learn|learned|learnt|find out|found out)(?= (?:about|of) (?:us|this|our|the (?:job|role|position|opening|opportunity|company|internship|program))\b))\b/g;
+  // about this position?", "Where did you hear about ...?" and "How did you find out about us?". Read as the usual wording when no answer matches as it stands.
+  const HEARD = /\b(?:how|where) (?:did you|have you|you)(?: first)? (?:hear|heard|(?:learn|learned|learnt|find out|found out)(?= (?:about|of) (?:us|this|our|the (?:job|role|position|opening|opportunity|company|internship|program))\b))\b/g;
   // Some forms head the list only "Source" (ClearCompany) or "Source Type" (isolved Hire).
   const SOURCE = /^(applicant |application |candidate |recruitment |job )?source( type)?$/;
   // "40 hours/week" is "40 hours per week". Not beside dates, where the question is about those.
@@ -2372,7 +2411,8 @@
   //   search(): its search box; whole(): every choice is on show, so there's nothing to search for; close()
   //   open(), pick(row): only where a plain press on the opener or the row isn't enough
   //   words(res): what to type, one after another, where the search wants the option's exact words; none(): it says it
-  //   found nothing; strict: a tie between two options is left
+  //   found nothing; strict: a tie between two options is left; many: the list takes several answers and stays open;
+  //   more(): scrolls a list that draws only the rows in view, false at its end
   function listSkin(sel) {
     if (sel.classList.contains('ui-select')) return jqueryUiList(sel);
     const box = sel.nextElementSibling;
@@ -2491,8 +2531,42 @@
   //   <wfn-dropdown-list>, which carries the label.
   //   ADP Recruiting's (dijit's) <table role="listbox">, which opens a menu named "<id>_menu". Its State list holds only
   //   its prompt until the states have come from the server.
-  const DRAWN = 'sdf-select-simple, table.dijitSelect[role="listbox"]';
+  //   TikTok's and ByteDance's (see tiktokList), which aren't <select>s either.
+  const DRAWN = 'sdf-select-simple, table.dijitSelect[role="listbox"], .ud__select, .atsx-select:not(.atsx-select-combobox):not(.atsx-phone-select)';
+  // TikTok and ByteDance use two libraries of their own. .atsx-select (an old Ant Design) names its list in aria-controls.
+  // .ud__select names none: its rows are in the one layer on show at the end of the page, and its search box is read-only on
+  // short lists. Both were passed over without a word: work authorization and sponsorship weren't even listed as left.
+  function tiktokList(el) {
+    const ud = el.classList.contains('ud__select');
+    const opener = el.querySelector(ud ? '.ud__select__selector:not(.ud__select__selector-disabled)' : '.atsx-select-selection');
+    if (!opener || el.closest('.ud__input-group')) return null; // the country code beside a phone box
+    const input = ud ? opener.querySelector('input') : null;
+    const open = () => (ud ? opener.classList.contains('ud__select__selector-open') : opener.getAttribute('aria-expanded') === 'true');
+    const layer = () => (!open() ? null : ud ? [...document.querySelectorAll('.ud__select__dropdown:not(.ud__select__dropdown-hidden)')].filter(isVisible).pop() : byId(el, opener.getAttribute('aria-controls')));
+    const scroller = () => { const pane = ud && layer(); return pane && pane.querySelector('.rc-virtual-list-holder'); }; // it draws only the rows in view
+    const rows = () => {
+      const pane = layer();
+      const out = pane ? [...pane.querySelectorAll(ud ? '.ud__select__list__item:not(.ud__select__list__item-disabled)' : '[role="option"]:not([aria-disabled="true"])')]
+        .map((o) => ({ el: o, text: o.textContent.replace(/\s+/g, ' ').trim(), val: null })) : [];
+      return out.length ? out : null;
+    };
+    return {
+      opener, rows, many: opener.matches('.ud__select__selector-multiple, .atsx-select-selection--multiple'), // stays open after a pick
+      chosen: () => [...opener.querySelectorAll('.ud__select__selector__selectItem, .ud__select__selector__tag, .atsx-select-selection-selected-value, .atsx-select-selection__choice')]
+        .map((n) => cleanText(n)).filter(Boolean).join('; '),
+      search: () => (input && !input.readOnly ? input : null),
+      whole: () => { const s = scroller(); return !input || input.readOnly || !s || s.firstElementChild.offsetHeight <= s.clientHeight; },
+      more: () => {
+        const s = scroller();
+        const at = s ? s.scrollTop : 0;
+        if (s) { s.scrollTop = at + s.clientHeight - 40; s.dispatchEvent(new Event('scroll')); } // a background tab sends no scroll events
+        return !!s && s.scrollTop > at;
+      },
+      close: () => { if (open()) press(opener); },
+    };
+  }
   function drawnList(el) {
+    if (el.matches('.ud__select, .atsx-select')) return tiktokList(el);
     const spaced = (s) => String(s || '').replace(/\s+/g, ' ').trim();
     const row = (o, text) => ({ el: o, text: spaced(text), val: null });
     const sdf = el.tagName === 'SDF-SELECT-SIMPLE';
@@ -2628,7 +2702,7 @@
     await waitFor(gone, 300);
   }
 
-  const listOf = (options) => (options && options[0] ? options[0].el.closest(`[role="listbox"], [role="grid"], [role="list"], ${ANT_DROPDOWN}`) : null);
+  const listOf = (options) => (options && options[0] ? options[0].el.closest(`[role="listbox"], [role="grid"], [role="list"], ${ANT_DROPDOWN}, .ud__select__dropdown`) : null);
 
   // d: { el (the input or button), box (the visible control), res (your answer) }
   // Returns { text } of the option chosen, or { options } (the choices seen) when it couldn't choose.
@@ -2709,6 +2783,14 @@
       }
     }
 
+    // A long list without a search box: read on, row by row.
+    for (let n = 0; !pick && skin && skin.more && !searchBox && n < 40 && skin.more(); n++) {
+      await wait(60);
+      const o = seen() || [];
+      pick = choose(o);
+      options = [...(options || []), ...o.filter((x) => !(options || []).some((y) => y.text === x.text))];
+    }
+
     const list = listOf(options);
     if (!pick) { closeDropdown(d); await waitClosed(list); return { options: options ? optionTexts(options) : [], retry: !options }; }
     d.nearest = !!pick.nearest; // the report flags it
@@ -2744,6 +2826,7 @@
       return !looksEmpty(shown) && (shown.includes(want.slice(0, 24)) || (bare(shown).length >= 2 && bare(want).includes(bare(shown))));
     };
     if (await waitFor(took, 1000)) {
+      if (skin && skin.many) skin.close();
       try { d.el.blur(); } catch (_) { /* ignore */ }
       await waitClosed(list);
       return { text: pick.text };
@@ -3092,7 +3175,8 @@
   // programs that fill every box. Nor BrassRing's dark mode switch, the search box over its long lists (see jqueryUiList),
   // and its "Use my profile" box, which sends no resume at all. Nor Waymo's "Job Alerts" sign-up, which got your name and
   // email (its form is drawn like the application's, without the application's questions), and its lists' own search boxes.
-  const NOT_THE_FORM = '.call-to-action form.form-template:not(:has(.application-questions)), select.tomselected + .ts-wrapper, #refer-widget, .refer-widget, .chosen-container, #select-filter-input, .nt-aux-contact, #darkMode, #darkModeInput, .ui-filterable .ui-search-widget, #buildResume';
+  // TikTok's page has a language list, hidden boxes of its own and its lists' search boxes.
+  const NOT_THE_FORM = '.language-selection-form, .resumeEditForm-hiddenField, .atsx-select:not(.atsx-select-combobox) .atsx-select-search, .call-to-action form.form-template:not(:has(.application-questions)), select.tomselected + .ts-wrapper, #refer-widget, .refer-widget, .chosen-container, #select-filter-input, .nt-aux-contact, #darkMode, #darkModeInput, .ui-filterable .ui-search-widget, #buildResume';
   // One box per digit of a code sent to you ("Digit 1 of 6", isolved Hire): yours to type, so not even listed as left.
   const CODE_DIGIT = /^(digit|character) \d+ of \d+$/;
 
@@ -3185,7 +3269,14 @@
       const type = tag === 'INPUT' ? (el.getAttribute('type') || '').toLowerCase() : '';
       if (type === 'radio') { if (!el.disabled) addToGroup(groups, el); continue; }
       if (type === 'checkbox') { if (!el.disabled) addToGroup(checkGroups, el); continue; }
-      if (type === 'file') { attachResume(el, resume, stats, state); continue; }
+      if (type === 'file') {
+        // TikTok and ByteDance keep the resume of your last application there, under a box that is always empty.
+        const there = el.closest('[class*="uploadResume"]');
+        const file = there && there.querySelector('.uploadFile-loadedFilename');
+        if (file) notePrefilled(stats, 'Resume', cleanText(file));
+        else attachResume(el, resume, stats, state);
+        continue;
+      }
       // Ant Design's dropdown input (Dayforce) is type="search" with role="combobox"; a site's own search box isn't. The
       // one in the page's header is Dayforce's language picker, not a question.
       if (tag === 'INPUT' && !FILLABLE_TYPES.has(type)
@@ -3303,7 +3394,8 @@
       const phone = kind === 'text' && !!res && !!res.rule && res.rule.value === phoneValue;
       const onlyCode = kind === 'text' && codeOnly(el) && (phone || !/\b(code|country|prefix)\b/.test(label)); // not a box for the code itself
       if (phone) {
-        const masked = maskedPhone(p.phone, el.placeholder) || (adpPhone(el) && phoneDigits(p.phone)); // ADP's has a country list beside it
+        // ADP's, TikTok's and ByteDance's have a country list beside them
+        const masked = maskedPhone(p.phone, el.placeholder) || ((adpPhone(el) || el.closest('.atsx-phone, .ud__input-group')) && phoneDigits(p.phone));
         const value = onlyCode ? phoneWithCode(p.phone, el.value) : masked;
         if (value) res = { ...res, value };
         else if (onlyCode) res = null;
@@ -3441,7 +3533,7 @@
       const until = (el) => (!el.isConnected ? 0 : noChoices(el) ? began + 3000 : isVisible(el) ? 0 : now + 300);
       const pending = [...waiting.keys(), ...expected.filter((el) => !seenLists.has(el))];
       while (pending.some((el) => until(el) > Date.now())) await wait(50);
-      const lists = deepQuery(document, 'select').filter((el) => (waiting.has(el) || !seenLists.has(el)) && !el.disabled && isVisible(el));
+      const lists = deepQuery(document, 'select').filter((el) => (waiting.has(el) || !seenLists.has(el)) && !el.disabled && isVisible(el) && !el.closest(NOT_THE_FORM));
       if (!lists.length) break;
       for (const el of lists) {
         seenLists.add(el);

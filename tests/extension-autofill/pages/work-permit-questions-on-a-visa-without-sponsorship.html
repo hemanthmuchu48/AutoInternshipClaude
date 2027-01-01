@@ -6,8 +6,8 @@
 <link rel="stylesheet" href="test-page.css">
 </head>
 <body>
-<!-- Tests: "Do you require work authorization?" for a student on F-1 who needs no sponsorship: a CPT permit could count or not,
-     so this and the question after it are left. -->
+<!-- Tests: "Do you require work authorization?" for a student on F-1 who needs no sponsorship: Yes, since CPT is such a permit, and
+     CPT to the question after it. -->
 <form>
   <div><label for="permit">Do you require work authorization?</label>
     <select id="permit"><option value="">Select</option><option>Yes</option><option>No</option></select></div>
@@ -17,8 +17,7 @@
 <script type="application/json" id="expected">
 {
   "profile": { "needsSponsorship": "no", "needsSponsorshipForInternship": "no" },
-  "values": { "#permit": "Select", "#kind": "Select" },
-  "left": ["Do you require work authorization", "If yes, what kind"]
+  "values": { "#permit": "Yes", "#kind": "CPT" }
 }
 </script>
 </body>

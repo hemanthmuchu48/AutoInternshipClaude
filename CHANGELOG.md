@@ -3,7 +3,7 @@
 Covers the extension and both Claude skills; lines starting with "Extension:" are about the extension. The Chrome Web Store can skip versions. Downloads: [releases](https://github.com/pqthangv/AutoInternshipClaude/releases).
 
 ## Unreleased
-- Extension: fills Cornerstone, Waymo and UBS forms.
+- Extension: fills Cornerstone, TikTok, ByteDance, Waymo and UBS forms.
 - Finds more jobs: two more lists, and jobs listed under an old term.
 - Same title in another city counts as new; reopened jobs come back.
 

@@ -63,7 +63,10 @@
   // application's own steps count there. Waymo's postings have a job-alerts form too, and the application comes later.
   const BRASSRING = /^\/tgnewui\//i.test(location.pathname);
   const FORM_MARK = BRASSRING ? '#applyFlow' : location.hostname === 'careers.withwaymo.com' ? '.application-questions' : '';
-  const hasForm = (roots = shadowRoots()) => (!FORM_MARK || !!document.querySelector(FORM_MARK)) && pageFields(roots, 3).length >= 3;
+  // TikTok and ByteDance are one page from the job search to the form too, sign-in included: the form has an address of its own.
+  const FORM_PATH = /^(lifeattiktok\.com|jobs\.bytedance\.com)$/.test(location.hostname) ? /\/resume\/[^/]+\/apply\b/ : null;
+  const hasForm = (roots = shadowRoots()) => (!FORM_MARK || !!document.querySelector(FORM_MARK)) && (!FORM_PATH || FORM_PATH.test(location.pathname))
+    && pageFields(roots, 3).length >= 3;
 
   // Inline styles with "all: initial" first, so the site's own CSS can't restyle or hide our elements.
   const css = (el, s) => el.setAttribute('style', `all: initial; box-sizing: border-box; font: 13px/1.45 system-ui, sans-serif; ${s}`);

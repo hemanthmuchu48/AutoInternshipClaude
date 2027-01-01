@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>TikTok and ByteDance forms</title>
+<link rel="stylesheet" href="test-page.css">
+<style>
+.ud__select__selector, .atsx-select-selection { border: 1px solid #888; min-height: 24px; width: 300px; }
+.ud__select__dropdown-hidden { display: none; }
+.holder { max-height: 96px; overflow-y: hidden; }
+.holder .ud__select__list__item { height: 24px; }
+</style>
+</head>
+<body>
+<!-- Tests: TikTok's and ByteDance's application forms, built from two libraries of their own. ByteDance's boxes have their
+     question in the head of the form item around them, linked to nothing, and a <label> that holds only the hint. Its lists
+     name no list of their own, draw only the rows in view (the school year is further down), and one that takes several
+     answers stays open until it's closed. TikTok's older list names its list. A project's Title isn't a job's title, a job's
+     title goes by its company, and the resume kept from the last application is reported, not filled. A phone box beside a
+     country list takes the ten digits. The language list isn't a question. -->
+<select class="language-selection-form"><option>English</option><option>Deutsch</option></select>
+<form id="form">
+  <div class="uploadResume__x1"><input type="file" style="display: none"><p class="uploadFile-loadedFilename">Alex_Johnson_Old_Resume.pdf</p></div>
+  <div class="ud-formily-item"><div class="ud-formily-item-label"><div class="ud-formily-item-label-content"><label>Name</label><span>*</span></div></div>
+    <div><label><div>Please enter</div><input id="name"></label></div></div>
+  <div class="ud-formily-item"><div class="ud-formily-item-label"><div class="ud-formily-item-label-content"><label>Mobile</label><span>*</span></div></div>
+    <span class="ud__input-group"><div class="ud__select"><div class="ud__select__selector"><div class="ud__select__selector__selectItem">+1</div><input type="search" role="combobox"></div></div><label><input id="mobile"></label></span></div>
+  <div class="atsx-form-item"><div class="atsx-form-item-label"><label for="email" class="atsx-form-item-required">Email</label></div><div><input id="email" placeholder="Please enter"></div></div>
+
+  <div class="resumeEditForm-item">
+    <div class="atsx-form-item"><div class="atsx-form-item-label"><label>Company name</label></div><div><input id="c1" value="Fabrikam Research Lab"></div></div>
+    <div class="atsx-form-item"><div class="atsx-form-item-label"><label>Title</label></div><div><input id="t1"></div></div>
+  </div>
+  <div class="resumeEditForm-item">
+    <div class="atsx-form-item"><div class="atsx-form-item-label"><label>Project name</label></div><div><input id="p1" value="Library Map"></div></div>
+    <div class="atsx-form-item"><div class="atsx-form-item-label"><label>Title</label></div><div><input id="p2"></div></div>
+  </div>
+  <div class="resumeEditForm-item">
+    <div class="atsx-form-item"><div class="atsx-form-item-label"><label>School name</label></div><div><input id="s1" value="Northwind University"></div></div>
+    <div class="atsx-form-item"><div class="atsx-form-item-label"><label for="degree">Degree</label></div>
+      <div class="atsx-select" id="degree"><div class="atsx-select-selection atsx-select-selection--single" role="combobox" aria-expanded="false" aria-controls="degree-list"></div></div></div>
+  </div>
+
+  <div class="ud-formily-item"><div class="ud-formily-item-label"><div class="ud-formily-item-label-content"><label>Are you allowed to work in the United States without restriction?</label><span>*</span></div></div><div class="ud__select" id="auth" data-all="Yes|No"></div></div>
+  <div class="ud-formily-item"><div class="ud-formily-item-label"><div class="ud-formily-item-label-content"><label>Will you need visa sponsorship now or in the future?</label><span>*</span></div></div><div class="ud__select" id="sponsor" data-all="Yes|No"></div></div>
+  <div class="ud-formily-item"><div class="ud-formily-item-label"><div class="ud-formily-item-label-content"><span>Where did you hear about this opportunity? Pick all that apply.</span><span>*</span></div></div><div class="ud__select" id="heard" data-many data-all="Friend|Recruiter|Recruitment Website|Other"></div></div>
+  <div class="ud-formily-item"><div class="ud-formily-item-label"><div class="ud-formily-item-label-content"><label>School year</label></div></div><div class="ud__select" id="standing" data-all="Year 1 of 9|Year 2 of 9|Year 3 of 9|Year 4 of 9|Year 5 of 9|Year 6 of 9|Year 7 of 9|Year 8 of 9|Freshman|Sophomore"></div></div>
+  <div class="ud-formily-item"><div class="ud-formily-item-label"><div class="ud-formily-item-label-content"><label>Which snack do you like best?</label><span>*</span></div></div><div class="ud__select" id="snack" data-all="Apples|Nuts"></div></div>
+</form>
+<script>
+// Small stand-ins for the two dropdown libraries.
+for (const el of document.querySelectorAll('.ud__select[data-all]')) {
+  const many = 'many' in el.dataset;
+  el.innerHTML = `<div class="ud__select__selector${many ? ' ud__select__selector-multiple' : ''}"><div class="ud__select__selector__placeholder">Please choose</div><input type="search" role="combobox" readonly></div>`;
+  const sel = el.firstElementChild;
+  const all = el.dataset.all.split('|');
+  const pane = document.createElement('div');
+  pane.className = 'ud__select__dropdown ud__select__dropdown-hidden';
+  pane.innerHTML = `<div class="rc-virtual-list-holder holder"><div style="height: ${all.length * 24}px"><div class="rows"></div></div></div>`;
+  document.body.append(pane);
+  const holder = pane.firstElementChild;
+  const rows = pane.querySelector('.rows');
+  const draw = () => { // only the rows in view
+    const from = Math.floor(holder.scrollTop / 24);
+    rows.style.transform = `translateY(${from * 24}px)`;
+    rows.innerHTML = all.slice(from, from + 5).map((t) => `<div class="ud__select__list__item">${t}</div>`).join('');
+  };
+  const show = (on) => { sel.classList.toggle('ud__select__selector-open', on); pane.classList.toggle('ud__select__dropdown-hidden', !on); if (on) draw(); };
+  holder.addEventListener('scroll', draw);
+  sel.addEventListener('click', () => show(!sel.classList.contains('ud__select__selector-open')));
+  rows.addEventListener('click', (e) => {
+    const t = e.target.textContent;
+    sel.querySelector('.ud__select__selector__placeholder, .ud__select__selector__tag, .ud__select__selector__selectItem').outerHTML = `<div class="ud__select__selector__${many ? 'tag' : 'selectItem'}">${t}</div>`;
+    if (!many) show(false);
+  });
+}
+const box = document.querySelector('#degree .atsx-select-selection');
+box.innerHTML = '<div class="atsx-select-selection__placeholder">Please choose</div>';
+box.addEventListener('click', () => {
+  const list = document.createElement('div');
+  list.id = 'degree-list';
+  list.innerHTML = ["Associate's degree", "Bachelor's degree", "Master's degree"].map((t) => `<li role="option">${t}</li>`).join('');
+  list.addEventListener('click', (e) => { box.innerHTML = `<div class="atsx-select-selection-selected-value">${e.target.textContent}</div>`; box.setAttribute('aria-expanded', 'false'); list.remove(); });
+  box.setAttribute('aria-expanded', 'true');
+  document.body.append(list);
+});
+</script>
+<script type="application/json" id="expected">
+{
+  "values": {
+    ".language-selection-form": "English",
+    "#name": "Alex Johnson",
+    "#mobile": "1230000000",
+    "#email": "alex.johnson@example.com",
+    "#t1": "Research Assistant",
+    "#p2": "",
+    "text:#degree": "Bachelor's degree",
+    "text:#auth": "No",
+    "text:#sponsor": "Yes",
+    "text:#heard": "Recruitment Website",
+    "text:#standing": "Freshman",
+    "text:#snack": "Please choose"
+  },
+  "alreadyFilled": { "Resume": "Alex_Johnson_Old_Resume.pdf" },
+  "left": ["Title", "Which snack do you like best?"],
+  "notLeft": ["Mobile", "Resume", "School year", "Please enter"],
+  "required": ["Which snack do you like best?"]
+}
+</script>
+</body>
+</html>
