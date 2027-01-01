@@ -28,3 +28,12 @@ _old/
 # (profile.json from AutoInternship 1.1; applyfile-profile.json from when it was called Applyfile)
 profile.json
 applyfile-profile.json
+
+# AutoInternship web platform (platform/): local environments, data and builds
+platform/backend/.venv/
+platform/backend/.env
+platform/backend/data/
+.pytest_cache/
+platform/frontend/node_modules/
+platform/frontend/dist/
+*.tsbuildinfo

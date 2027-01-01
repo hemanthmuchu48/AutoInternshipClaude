@@ -1,0 +1,13 @@
+.git
+.github
+.claude
+**/__pycache__
+**/.pytest_cache
+platform/backend/.venv
+platform/backend/data
+platform/backend/.env
+platform/frontend/node_modules
+platform/frontend/dist
+autointernship
+internship-tracker
+*.zip

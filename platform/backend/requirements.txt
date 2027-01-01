@@ -1,0 +1,13 @@
+# AutoInternship web platform: backend runtime dependencies (Python 3.11+; developed on 3.14).
+anthropic==2.21.0
+fastapi==0.168.1
+uvicorn==0.57.0
+SQLAlchemy==2.1.10
+pydantic==2.14.4
+email-validator==2.4.0
+PyJWT==2.15.1
+python-multipart==0.0.34
+pypdf==7.4.0
+python-docx==1.2.0
+httpx==0.29.0
+# For PostgreSQL (DATABASE_URL=postgresql+psycopg://...), also install: psycopg[binary]
