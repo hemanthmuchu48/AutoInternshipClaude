@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Find internships from the SimplifyJobs, speedyapply and vanshb03 lists and queue them in jobs.txt.
+"""Find internships from the SimplifyJobs, speedyapply, zshah101, resumax and vanshb03 lists and queue them in jobs.txt.
 
 Sources (updated daily): the data file behind https://github.com/SimplifyJobs/Summer2027-Internships, the U.S.
-internship tables of https://github.com/speedyapply/2027-SWE-College-Jobs and .../2027-AI-College-Jobs, and the data
-file behind https://github.com/vanshb03/Summer2027-Internships. A job on more than one list is taken from
-SimplifyJobs (it has the term, degree and sponsorship fields), then speedyapply. speedyapply has none of those: a
-title naming another term or a graduate degree is dropped, and sponsorship is left to fetch_posting.py --profile.
-vanshb03 has a season without a year and short links: see VANSH. A SimplifyJobs listing whose term is "N/A" is kept
-when another list confirms it or it's recent with a fitting title: see NA_DAYS.
+internship tables of https://github.com/speedyapply/2027-SWE-College-Jobs and .../2027-AI-College-Jobs, the data files
+behind zshah101's list (ZSHAH) and https://github.com/vanshb03/Summer2027-Internships, and the table of resumax's
+(RESUMAX). A job on more than one list is taken from SimplifyJobs (it has the term, degree and sponsorship fields), then
+in the order above. speedyapply has none of those: a title naming another term or a graduate degree is dropped, and
+sponsorship is left to fetch_posting.py --profile. vanshb03 has a season without a year and short links: see VANSH. A
+listing whose term is unknown ("N/A", or only terms that are over) is kept when another list confirms it or it's recent
+with a fitting title (NA_DAYS); an older one with a fitting title is read first (READ_FIRST).
 
 Usage:
   python find_internships.py --folder "JOB_SEARCH_FOLDER" [filters] [--append]
@@ -46,9 +47,12 @@ SimplifyJobs is the only list that says a job is closed, for graduate students o
 closed or rule the user out below "# done", with the reason. With the profile's applyDespiteDates, a job whose dates don't
 fit stays, marked "dates don't match", and waits behind every job whose dates do.
 
+Some listings are read before they're added, and added only when the posting is open and fits (READ_FIRST): an unknown
+term, a job that had closed and is listed again (marked "open again" in its note), and everything from resumax.
+
 Skips LinkedIn links (LinkedIn prohibits automated tools) and listings that are closed, already in tracker.xlsx (same
-link, job ID, or company and role) or already in jobs.txt, and other links to a role already applied to or queued
-(same company, title without its term or requisition number, and city).
+link or job ID) or already in jobs.txt, and other links to a role already applied to, skipped or queued (same company,
+title and city). The same title in another city is another job.
 Prints one JSON object with the counts and the newest SHOW results (`listings`); --append queues all of them. Exit codes: 0 ok, 1 bad input, 6 couldn't download any list (network), or SimplifyJobs' for
 --append and --sort. When another list fails, the rest still give results and `sources_failed` names the missing ones.
 """
@@ -90,6 +94,16 @@ SPEEDY = [
 VANSH = {'name': 'vanshb03', 'repo': 'https://github.com/vanshb03/Summer2027-Internships', 'year': 2027,
          'url': 'https://raw.githubusercontent.com/vanshb03/Summer2027-Internships/dev/.github/scripts/listings.json',
          'cache': 'vanshb03-summer2027-listings.json', 'links': 'vanshb03-golinks.json'}
+# zshah101's list reads about 4,300 companies' own job boards. Its data file holds every job it has seen, by id, with the term
+# the posting states ("Not stated" or a guess otherwise) and whether it asks for citizenship.
+ZSHAH = {'name': 'zshah101', 'repo': 'https://github.com/zshah101/Automated-List-Of-Summer-2027-and-Fall-2026-Tech-Internships',
+         'url': 'https://raw.githubusercontent.com/zshah101/Automated-List-Of-Summer-2027-and-Fall-2026-Tech-Internships/main/data/jobs.json',
+         'cache': 'zshah101-jobs.json'}
+# resumax's list is a table in its README that links straight to the employers. It cuts long titles, takes some company names
+# from the board's address, covers every country and names a term only in the title, so its jobs are read first and take
+# their company, title and place from the posting.
+RESUMAX = {'name': 'resumax', 'repo': 'https://github.com/resumax/tech-internships',
+           'url': 'https://raw.githubusercontent.com/resumax/tech-internships/main/README.md', 'cache': 'resumax-tech-internships.md'}
 GO_LINK = re.compile(r'^https?://go\.vansh\.nyc/[0-9A-Za-z]{1,8}/?$')
 # A search queues every match unless the user names a number (the user, 2026-12-02: a new chat's "fetch new jobs"
 # should bring the queue up to date; 25 newest of ~1,100 matches left older postings out). Two costs stay capped:
@@ -106,8 +120,15 @@ SHOW = 15
 # vanshb03 (for the user's season) also lists is taken; one no other list confirms only when it's under NA_DAYS old
 # and its title clearly fits the user's roleTypes (the user's call). Of 40 unconfirmed ones read that day, 1 said
 # Summer 2027, 5 were part-time or year-round during school, 9 didn't say, 23 needed the browser; older ones were
-# rarely confirmed (24% past 50 days, against 50-66% younger), so they're mostly off-season or stale.
+# rarely confirmed (24% past 50 days, against 50-66% younger), so they're mostly off-season or stale. Since 2027-01-01 the older
+# ones with a fitting title are read, instead of left out.
 NA_DAYS = 50
+# READ_FIRST: listings that say too little to queue as they are. They're read, and added only when the posting is open, fits, and
+# names no other term. On 2027-01-01 SimplifyJobs had 664 open jobs only under terms that were over ("Summer 2026" on a posting
+# for 2027); of 194 read, 96 were open and ruled nobody out. Jobs skipped as closed do reopen: 5 of 18 listed again that day.
+# One that can't be read, or is still closed, is tried again after RECHECK_DAYS (kept in the temp folder).
+RECHECK_DAYS = 7
+CHECKED = 'internship-checked-postings.json'
 CATEGORIES = {
     'software': {'Software', 'Software Engineering'},
     'data': {'AI/ML/Data', 'Data Science, AI & Machine Learning'},
@@ -162,6 +183,44 @@ def title_term_ok(title, term):
     return not years or year in years
 
 
+SEASON_ENDS = {'winter': (3, 31), 'spring': (5, 31), 'summer': (8, 31), 'fall': (12, 31), 'autumn': (12, 31)}
+
+
+def term_over(name):
+    """True for a term that has ended ("Summer 2026" since September 2026)."""
+    m = re.fullmatch(r'\s*(winter|spring|summer|fall|autumn)\s+(20\d\d)\s*', str(name or ''), re.I)
+    return bool(m) and dt.date(int(m.group(2)), *SEASON_ENDS[m.group(1).lower()]) < dt.date.today()
+
+
+def term_unknown(x, term):
+    """True for an open listing whose term the list doesn't know: "N/A", or only terms that are over, which a job still open
+    can't be for. None at all (speedyapply) is for the title to say."""
+    terms = x.get('terms') or []
+    return bool(terms) and term not in terms and all(t == 'N/A' or term_over(t) for t in terms)
+
+
+SEASONS = r'(?:winter|spring|summer|fall|autumn)'
+TERM_NAMED = re.compile(rf'\b({SEASONS}(?:\s*(?:/|,|&|-|and|or)\s*{SEASONS})*)(?:\s+(?:semester|term|session|internships?|co-?ops?|program))?'
+                        rf'(?:\s+of)?,?\s+(20\d\d)\b|\b(20\d\d)\s+({SEASONS})\b')
+NOT_THE_JOBS_TERM = re.compile(r'\b(graduat\w*|degree|class of|enrol\w*|gpa|return\w*|semester hours)\b')  # "graduating in Spring 2028"
+
+
+def terms_named(text):
+    """The terms a posting's title or text names, as {'summer 2027'}, without the ones about the student's own studies."""
+    found = set()
+    for s in re.split(r'[.\n;!?]+', str(text or '').lower()):
+        if not NOT_THE_JOBS_TERM.search(s):
+            for m in TERM_NAMED.finditer(s):
+                found |= {f'{x} {m.group(2) or m.group(3)}'.replace('autumn', 'fall') for x in re.findall(SEASONS, m.group(1) or m.group(4))}
+    return found
+
+
+def posting_other_term(p, term):
+    """True when a posting names a term in its title, or else in its text, and never the user's."""
+    named = terms_named(p.get('role')) or terms_named(p.get('description'))
+    return bool(term and named) and term.lower() not in named
+
+
 def link_title(url):
     """The title part of a Workday link (".../job/City/Spring-2027-Co-op--Embedded-Software-Engineer_R26-3473"), which
     keeps words the lists' shortened titles drop ("Embedded Software Engineer Co-op"); '' for other sites."""
@@ -192,7 +251,8 @@ def other_term(title, url, term):
 # 2026-11-20). A title that also names an internship ("Aerospace Intern New Grad",
 # "Entry-Level / Intern") is kept; "interns" inside a "for current or previous interns only" clause doesn't count.
 NEW_GRAD = re.compile(r'\b(new[- ]?grad(uate)?s?|(recent|university|college) grad(uate)?s?|entry[- ]level)\b')
-PAST_INTERNS = re.compile(r'\b(returning|current|previous|former|past)\b[^()]{0,40}\binterns?\b[^()]{0,12}\bonly\b|\breturning interns?\b')
+PAST_INTERNS = re.compile(r'\b(returning|current|previous|former|past)\b[^()]{0,40}\binterns?\b[^()]{0,12}\bonly\b|\breturning interns?\b'
+                          r'|\bintern conversion\b')  # "Intern Conversion - Software Engineer": a full-time job for the company's own interns
 
 
 def not_internship(title, term):
@@ -278,7 +338,7 @@ STRONG = {
     'data': re.compile(r'\b(machine learning|ml|aiml|deep learning|computer vision|nlp|natural language|llms?|genai|data scien\w*|'
                        r'data engineer\w*|data analy\w*|analytics|statistic\w*|biostatistic\w*)\b'),
     'hardware': re.compile(r'\b(hardware|electrical|electronics|firmware|fpga|asic|rtl|vlsi|analog|rf|rfid|circuits?|pcb|mechanical|'
-                           r'industrial engineer\w*|process engineer\w*|civil|structural|aerospace|failure analysis|layout|optical|'
+                           r'industrial engineer\w*|process engineer\w*|civil|structural|bridge design|water infrastructure|roadway|highway|transportation (engineer\w*|planning)|aerospace|failure analysis|layout|optical|'
                            r'photonics?|lasers?|plasma|mixed signal|voltage|power electronics|device engineer\w*|test engineer\w*|'
                            # chip, RF and electronics work whose titles name no "hardware" word (the user's skips, 2026-12)
                            r'ic|rfic|radio frequency|power amplifiers?|antennas?|microwave|physical design|design verification|'
@@ -544,10 +604,18 @@ def outside_us(places):
     return None
 
 
+def posting_abroad(place):
+    """outside_us() for a posting's own location, its places separated by ";". A country at a place's end decides over a region's
+    code before it: "Madrid, MD, Spain" isn't in Maryland."""
+    places = [re.sub(r'\([^)]*\)', '', x).strip() for x in str(place or '').split(';')]
+    return all(ABROAD.fullmatch(x.rsplit(',', 1)[-1].strip()) or outside_us(x) for x in places)
+
+
 def tracker_index(folder):
     """Each tracker row under every key that can recognize its posting: the link, its job ID, and company + role.
     By name alone, 54 tracker rows didn't match the same jobs on speedyapply, whose titles differ ("Software
-    Engineering Intern - iOS - Summer 2027" for "Software Engineering Intern - iOS")."""
+    Engineering Intern - iOS - Summer 2027" for "Software Engineering Intern - iOS"). When rows share a key, one applied to
+    wins, then one skipped for a reason that stands, then one skipped as closed."""
     path = os.path.join(folder, 'tracker.xlsx')
     tracked = {}
     if not os.path.exists(path):
@@ -561,8 +629,8 @@ def tracker_index(folder):
     tracker._lock_fd = None
     for row in found:
         for k in posting_keys(row['posting_url'], row['company']) | {name_key(row['company'], row['role'])}:
-            if k:
-                tracked.setdefault(k, row)
+            if k and (k not in tracked or standing(row) < standing(tracked[k])):
+                tracked[k] = row
     return tracked
 
 
@@ -697,7 +765,8 @@ def role_key(title):
     return ' '.join(words + grads)
 
 
-CITY_SAME = {'nyc': 'new york', 'new york city': 'new york', 'sf': 'san francisco'}
+CITY_SAME = {'nyc': 'new york', 'new york city': 'new york', 'sf': 'san francisco', 'remote in usa': 'remote', 'remote in us': 'remote',
+             'remote usa': 'remote', 'remote us': 'remote'}
 STATE_NAMES = {'alabama', 'alaska', 'arizona', 'arkansas', 'california', 'colorado', 'connecticut', 'delaware', 'florida',
                'georgia', 'hawaii', 'idaho', 'illinois', 'indiana', 'iowa', 'kansas', 'kentucky', 'louisiana', 'maine',
                'maryland', 'massachusetts', 'michigan', 'minnesota', 'mississippi', 'missouri', 'montana', 'nebraska',
@@ -723,10 +792,28 @@ def place_set(text):
     return found
 
 
+def same_place(a, b):
+    """Two place_set()s that name one city, or one that names none. Whole words count too: a tracker row's "SSC Irving TX" or
+    "Denver-18 Street" is the lists' "Irving" or "Denver"."""
+    return not a or not b or any(f' {x} ' in f' {y} ' or f' {y} ' in f' {x} ' for x in a for y in b)
+
+
+def named_here(names, x):
+    """True when `names` ({name_key: [place_set]}) has the listing's company and title in its city. One title is often posted
+    once per city, each its own job, so the name alone isn't enough."""
+    here, key = place_set(', '.join(x.get('locations') or [])), name_key(x.get('company_name'), x.get('title'))
+    return bool(key) and any(same_place(here, p) for p in names.get(key, []))
+
+
+def add_name(names, x):
+    names.setdefault(name_key(x.get('company_name'), x.get('title')), []).append(place_set(', '.join(x.get('locations') or [])))
+
+
 def same_company(a, b):
-    """One company under two spellings, by whole leading words: "Veeam" and "Veeam Software", not "HP" and "HPE"."""
+    """One company under two spellings, by whole leading words: "Veeam" and "Veeam Software", not "HP" and "HPE". Spaces alone
+    don't tell two apart ("JPMorganChase")."""
     a, b = bare_name(a), bare_name(b)
-    return bool(a and b) and (a == b or a.startswith(b + ' ') or b.startswith(a + ' '))
+    return bool(a and b) and (a.replace(' ', '') == b.replace(' ', '') or a.startswith(b + ' ') or b.startswith(a + ' '))
 
 
 def workday_site(url):
@@ -750,7 +837,7 @@ def same_role(a, b):
         return False
     if not (a['site'] and a['site'] == b['site']) and not any(same_company(x, y) for x in a['companies'] for y in b['companies']):
         return False
-    return not a['places'] or not b['places'] or bool(a['places'] & b['places'])
+    return same_place(a['places'], b['places'])
 
 
 def role_index(postings):
@@ -777,6 +864,74 @@ def was_skipped(row):
     return str(row.get('status') or '').strip().lower() == 'skipped'
 
 
+# A skip reason that says only that the posting had closed. Any other reason beside it ("Posting closed; also no F-1") stands.
+CLOSED_WORDS = re.compile(r'\b(closed|no longer|not found|unposted|expired|been filled|taken down)\b', re.I)
+OTHER_WORDS = re.compile(r"\b(submitted|applied|citizen\w*|clearance|visas?|f-?1|cpt|opt|sponsor\w*|permanent|u\.?s\.? persons?|itar|graduates?|ph\.?d|"
+                         r"master\w*|mba|part-?time|school year|year-round|before|not (a |an )?(software|wanted|data)|hardware|duplicate|same role|limit|work)\b", re.I)
+
+
+def only_closed(reason):
+    return bool(CLOSED_WORDS.search(reason)) and not OTHER_WORDS.search(reason)
+
+
+def standing(row):
+    """0 for a tracker row applied to (or on its way), 1 for one skipped for a reason that stands, 2 for one skipped as closed."""
+    return 0 if not was_skipped(row) else 2 if only_closed(f"{row.get('next_step') or ''} {row.get('notes') or ''}") else 1
+
+
+def skipped_names(rows):
+    """{name_key: [(row, its place_set)]} of the tracker's Skipped rows."""
+    names = {}
+    for r in rows:
+        if was_skipped(r):
+            names.setdefault(name_key(r.get('company'), r.get('role')), []).append((r, place_set(r.get('location'))))
+    return names
+
+
+def done_kind(line):
+    """What a line below '# done' says: 'closed', 'see tracker' (no reason of its own), or 'stands' (any other)."""
+    rest = re.sub(r'^\s*https?://\S+\s*#?', '', line).replace(' # ', ' | ')
+    parts = [x.strip() for x in rest.split('|')]
+    said = [x for x in (parts[3:] if len(parts) > 3 else parts if len(parts) == 1 else parts[2:])
+            if x and not re.match(rf"(posted|fame|picked|held: (2 per company|one per)|{DATES_OFF}|{REOPENED})\b", x)]
+    text = ' '.join(said)
+    return 'see tracker' if not text or re.fullmatch(r'(skipped: )?already in the tracker', text) else 'closed' if only_closed(text) else 'stands'
+
+
+class Handled:
+    """What was already done about a job: the tracker's rows, and the lines of jobs.txt."""
+
+    def __init__(self, tracked, lines):
+        rows = list({id(r): r for r in tracked.values()}.values())
+        self.tracked, self.applied, self.skipped, self.lines = tracked, applied_roles(rows), skipped_names(rows), {}
+        done_at = next((i for i, l in enumerate(lines) if l.strip().lower() == '# done'), len(lines))
+        rank = ['closed', 'see tracker', 'stands']
+        for i, line in enumerate(lines):
+            m = re.search(r'https?://\S+', line)
+            if m:
+                kind, q = 'stands' if i < done_at else done_kind(line), note_parts(line)
+                for k in posting_keys(m.group(0), q[1] if q else None):
+                    self.lines[k] = max(kind, self.lines.get(k, 'closed'), key=rank.index)
+        self.waiting = role_index(role_posting(q[1], [q[2]], q[3], q[0]) for q in map(note_parts, lines[:done_at]) if q and q[2])
+
+    def check(self, x, url):
+        """(why the listing is left out, or None; whether the job had closed, so that it may be open again)."""
+        keys = posting_keys(url, x.get('company_name'))
+        here = role_posting(x.get('company_name'), [x.get('title')], ', '.join(x.get('locations') or []), url)
+        rows = [self.tracked[k] for k in keys if k in self.tracked]
+        rows += [r for r, place in self.skipped.get(name_key(x.get('company_name'), x.get('title')), []) if same_place(here['places'], place)]
+        if any(standing(r) < 2 for r in rows):
+            return 'already_tracked', False
+        said = {self.lines[k] for k in keys if k in self.lines}
+        if 'stands' in said or ('see tracker' in said and not rows):
+            return 'already_in_jobs_txt', False
+        if find_same_role(here, self.applied):
+            return 'same_role_applied', False
+        if find_same_role(here, self.waiting):
+            return 'same_role_queued', False
+        return None, bool(rows or said)
+
+
 def note_parts(line):
     """(link, company, title, place) of a jobs.txt line with a note ("<link>  # Company | Title | Place | ..."), else None."""
     m = re.search(r'https?://\S+', line)
@@ -799,7 +954,7 @@ FAME_NAMES = [
     'Bloomberg', 'ByteDance', 'Capital One', 'Cisco', 'Citadel', 'Cloudflare', 'Coinbase', 'CrowdStrike', 'D. E. Shaw',
     'Databricks', 'Datadog', 'Dell Technologies', 'Discord', 'Disney', 'DoorDash', 'Dropbox', 'Duolingo', 'Epic Games', 'Figma',
     'Five Rings', 'Goldman Sachs', 'Google', 'HP', 'Hudson River Trading', 'IBM', 'IMC', 'Instacart', 'Intel', 'Jane Street',
-    'JPMorgan', 'Jump Trading', 'LinkedIn', 'Lyft', 'Mastercard', 'Meta', 'Microsoft', 'Morgan Stanley', 'Netflix', 'Notion',
+    'JPMorgan', 'JPMorganChase', 'Jump Trading', 'LinkedIn', 'Lyft', 'Mastercard', 'Meta', 'Microsoft', 'Morgan Stanley', 'Netflix', 'Notion',
     'NVIDIA', 'OpenAI', 'Optiver', 'Oracle', 'Palantir', 'PayPal', 'Pinterest', 'Plaid', 'Qualcomm', 'Ramp', 'Reddit',
     'Riot Games', 'Rippling', 'Rivian', 'Robinhood', 'Roblox', 'Salesforce', 'Scale AI', 'Schonfeld', 'ServiceNow', 'Shopify',
     'Snap', 'Snowflake', 'SpaceX', 'Spotify', 'Square', 'Stripe', 'Susquehanna', 'Tesla', 'TikTok', 'Tinder', 'Twitch',
@@ -853,6 +1008,14 @@ def queue_line(line):
 
 
 DATES_OFF = "dates don't match"  # a queue note's mark for a job whose dates don't fit the user's (applyDespiteDates)
+
+
+REOPENED = 'open again'  # a queue note's mark for a job that was skipped as closed and was read open since
+
+
+def skip_forgiven(line):
+    """True for a line whose job the tracker may hold as Skipped for a reason that no longer counts: its dates, or a closed posting."""
+    return dates_off(line) or REOPENED in [x.strip().lower() for x in line.split('|')[1:]]
 
 
 def dates_off(line):
@@ -1007,8 +1170,8 @@ def tidy(folder):
 
     The top of the queue goes stale when a run forgets to move what it processed, and each batch then re-checked
     every pick against tracker.xlsx with one-off scripts. Matching uses the link, its job ID, and the company and
-    role from the line's note (any status counts, Skipped included, except for a line marked DATES_OFF: it was skipped
-    for its dates once, which no longer counts), then same_role() against the rows not Skipped
+    role from the line's note when the city is the same too (any status counts, Skipped included, except for a line
+    skip_forgiven() covers), then same_role() against the rows not Skipped
     (another requisition of a role already applied to). Lines whose title isn't a kind of role
     profile.json's roleTypes asks for (listing_fits, with the categories of SimplifyJobs' last download), or names
     another term ("Spring 2027 Co-op"), go too; batches had done that
@@ -1029,7 +1192,8 @@ def tidy(folder):
     us_only = home_is_us(profile)  # the user's call (2026-11-08): batches skip jobs outside the U.S.
     wanted, term = wanted_roles(profile), profile_term(profile)
     degree = degree_level(((profile.get('education') or [{}])[0] or {}).get('degree', ''))
-    applied = applied_roles({id(r): r for r in tracked.values()}.values())
+    rows = list({id(r): r for r in tracked.values()}.values())
+    applied, skipped = applied_roles(rows), skipped_names(rows)
     categories = cached_categories() if wanted else {}
     for line in lines[:done_at]:
         m = re.search(r'https?://\S+', line)
@@ -1040,12 +1204,12 @@ def tidy(folder):
         note = rest.split('#', 1)[1].strip() if '#' in rest else ''
         parts = [p.strip() for p in note.split('|')]
         links = posting_keys(m.group(0), parts[0] if note else None)
-        # The same title at the same company counts as applied (the tracker row), but two queued lines count as
-        # duplicates only by link or job ID: one title is often posted separately per city (Chicago, London), and
+        # The same title at the same company in the same city counts as handled (the tracker row), but two queued lines
+        # count as duplicates only by link or job ID: one title is often posted separately per city (Chicago, London), and
         # when one of two same-city copies closes the other is still worth having (the picker takes one at a time).
-        named = {name_key(parts[0], parts[1])} - {None} if len(parts) > 1 else set()
-        hit = next((tracked[k] for k in links | named if k in tracked and not (dates_off(line) and was_skipped(tracked[k]))), None)
         q = note_parts(line)
+        named = [r for r, place in skipped.get(name_key(q[1], q[2]), []) if same_place(place_set(q[3]), place)] if q and q[2] else []
+        hit = next((r for r in [tracked[k] for k in links if k in tracked] + named if not (skip_forgiven(line) and was_skipped(r))), None)
         twin = find_same_role(role_posting(q[1], [q[2]], q[3], q[0]), applied) if q and q[2] else None
         if hit:
             moved.append((line, note or m.group(0), f"in tracker: {hit['id']} {hit['status']}".strip()))
@@ -1132,11 +1296,13 @@ def download(url, cache_name):
 
 
 def fetch():
-    """(SimplifyJobs listings, speedyapply rows, vanshb03 rows, the lists that failed, the lists read from an older copy).
-    Exits only when every list failed."""
+    """({'simplify', 'speedy', 'zshah', 'resumax', 'vansh': each list's rows}, the lists that failed, the lists read from an older
+    copy). Exits only when every list failed."""
     jobs = [('simplify', REPO, SOURCE, SIMPLIFY_CACHE, json.loads)]
     jobs += [('speedy', s['repo'], s['url'], s['cache'], lambda data, s=s: speedy_rows(data.decode('utf-8', 'replace'), s)) for s in SPEEDY]
-    jobs += [('vansh', VANSH['repo'], VANSH['url'], VANSH['cache'], lambda data: vansh_rows(json.loads(data)))]
+    jobs += [('vansh', VANSH['repo'], VANSH['url'], VANSH['cache'], lambda data: vansh_rows(json.loads(data))),
+             ('zshah', ZSHAH['repo'], ZSHAH['url'], ZSHAH['cache'], lambda data: zshah_rows(json.loads(data))),
+             ('resumax', RESUMAX['repo'], RESUMAX['url'], RESUMAX['cache'], lambda data: resumax_rows(data.decode('utf-8', 'replace')))]
 
     def load(job):
         _, _, url, cache, read = job
@@ -1146,7 +1312,7 @@ def fetch():
         except Exception as e:
             return None, None, str(e)
 
-    got, failed, old = {'simplify': [], 'speedy': [], 'vansh': []}, [], []
+    got, failed, old = {kind: [] for kind, *_ in jobs}, [], []
     with concurrent.futures.ThreadPoolExecutor(len(jobs)) as pool:
         for (kind, repo, *_), (rows, copy, error) in zip(jobs, pool.map(load, jobs)):
             if rows is None:
@@ -1155,11 +1321,10 @@ def fetch():
             got[kind] += rows
             if copy:
                 old.append({'source': repo, 'copy_from': copy})
-    simplify, speedy, vansh = got['simplify'], got['speedy'], got['vansh']
-    if not simplify and not speedy and not vansh:
+    if not any(got.values()):
         out({'ok': False, 'code': 'NETWORK', 'error': 'Could not download any job list: ' + '; '.join(f"{f['source']}: {f['error']}" for f in failed),
              'hint': f'Allow raw.githubusercontent.com in network settings, or open {REPO} in the browser and read the table there.'}, 6)
-    return simplify, speedy, vansh, failed, old
+    return got, failed, old
 
 
 def need_simplify(simplify, failed):
@@ -1175,13 +1340,18 @@ READERS = 12  # sites read side by side; each still gets at most one request a s
 READ_BY = 105  # seconds after the start: a shell call is often cut off at 2 minutes
 
 
-def read_new(listings, profile, tracked, term, wanted, until):
+def us_cities(simplify):
+    """The cities SimplifyJobs writes with a state ("Springfield, IL"), to tell a U.S. city named alone from any other."""
+    return {c for x in simplify for p in x.get('locations') or [] if re.search(r', [A-Z]{2}$', p) and p[-2:] in STATE_CODES for c in place_set(p)}
+
+
+def read_new(listings, profile, tracked, term, wanted, until, cities=frozenset()):
     """Read the postings of new listings, best-known companies first as given, until the time `until`: {link: (read or not, why
-    it goes below '# done' or None, whether its dates don't fit)}. The lists know little about a posting: with every list working, 13 of 65 new jobs on
+    it goes below '# done' or None, whether its dates don't fit, the posting's data or None)}. The lists know little about a posting: with every list working, 13 of 65 new jobs on
     2026-12-27 still ruled the user out, most by asking for citizenship. The rest wait for the pick, which reads them too."""
     sys.modules.setdefault('find_internships', sys.modules[__name__])  # run as a script: fetch_posting must share this queue lock
     import fetch_posting
-    status = fetch_posting.user_status(profile)
+    status, us_only = fetch_posting.user_status(profile), home_is_us(profile)
     rows = list({id(r): r for r in tracked.values()}.values())
     sites = {}
     for l in listings:
@@ -1198,11 +1368,23 @@ def read_new(listings, profile, tracked, term, wanted, until):
                 if time.monotonic() > until:
                     return
                 try:
-                    item, p = fetch_posting.fetch_item(0, l['url'], None, status, rows, set(), l['company'])
+                    known = [r for r in rows if not was_skipped(r)] if l.get('open_again') else rows
+                    item, p = fetch_posting.fetch_item(0, l['url'], None, status, known, set(), l['company'])
                     why = fetch_posting.ruled_out(item, p, l['url'], l['role'], status, term, wanted)
-                    done[l['url']] = bool(item.get('ok') or item.get('closed')), why, bool(item.get('dates_dont_match'))
+                    if p and not why and l.get('term_unknown'):
+                        if posting_other_term(p, term):
+                            why = 'the posting names another term'
+                        elif l.get('read_first') and any(w.startswith('part-time or year-round') for w in item.get('screen_why') or []):
+                            why = 'part-time or year-round'
+                    # The list's own place, when it names one in the U.S., is the surer one ("Dublin" can be Ohio's).
+                    if p and not why and l.get('read_first') and us_only and outside_us(l['locations']) is not False and posting_abroad(p['location']):
+                        why = 'not in the U.S.'
+                    # resumax covers every country, and a city named alone ("Reykjavik") says nothing to outside_us()
+                    if p and not why and l.get('source') == RESUMAX['name'] and us_only and outside_us(p['location']) is None and not place_set(p['location']) & cities:
+                        why = 'not in the U.S.'
+                    done[l['url']] = bool(item.get('ok') or item.get('closed')), why, bool(item.get('dates_dont_match')), p
                 except Exception:  # an odd page must not stop the others; the pick reads it again
-                    done[l['url']] = False, None, False
+                    done[l['url']] = False, None, False, None
 
     readers = [threading.Thread(target=work, daemon=True) for _ in range(min(READERS, len(sites)))]
     for t in readers:
@@ -1210,6 +1392,57 @@ def read_new(listings, profile, tracked, term, wanted, until):
     for t in readers:
         t.join(max(0, until - time.monotonic()))
     return dict(done)
+
+
+def note_line(l, company=None, role=None, places=None):
+    return (f"{l['url']}  # {company or l['company']} | {role or l['role']} | {places if places is not None else ', '.join(l['locations'][:3])} | posted {l['posted']}"
+            + (f' | {REOPENED}' if l.get('open_again') else ''))
+
+
+def load_checked():
+    """{link: day} of the READ_FIRST postings read in the last RECHECK_DAYS that couldn't be read or were still closed."""
+    try:
+        with open(os.path.join(tempfile.gettempdir(), CHECKED), encoding='utf-8') as f:
+            since = (dt.date.today() - dt.timedelta(days=RECHECK_DAYS)).isoformat()
+            return {u: d for u, d in json.load(f).items() if d > since}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def save_checked(checked):
+    try:
+        with open(os.path.join(tempfile.gettempdir(), CHECKED), 'w', encoding='utf-8') as f:  # temp folder only
+            json.dump(checked, f)
+    except OSError:
+        pass
+
+
+def read_first_lines(listings, seen, checked, table):
+    """READ_FIRST listings after reading: (lines for the queue, lines for below '# done', counts). One that couldn't be read, or had
+    closed before and still is, gets no line and goes into `checked`."""
+    above, below, why_not, unread = [], [], collections.Counter(), []
+    for l in listings:
+        if l['url'] not in seen:
+            continue  # no time left: the next run reads it
+        was_read, why, dates, p = seen[l['url']]
+        if not was_read and not why:
+            checked[l['url']] = dt.date.today().isoformat()
+            unread.append(f"{l['company']}: {l['role']}")
+        elif why:
+            why_not[why] += 1
+            if l.get('open_again') and why == 'posting closed':
+                checked[l['url']] = dt.date.today().isoformat()
+            else:
+                below.append(note_line(l) + f' | skipped: {why}')
+        else:
+            named = l['source'] == RESUMAX['name'] and p and not p.get('company_from_url')
+            clean = lambda s: re.sub(r'\s*[|#]\s*', ' - ', ' '.join(str(s or '').split()))
+            line = note_line(l, clean(p['company']), clean(p['role']), clean(p['location'])) if named else note_line(l)
+            q = note_parts(line)
+            line = with_fame(line, fame_level(q[1], table))
+            above.append(mark_dates(line) if dates else line)
+    return above, below, {'read': sum(1 for l in listings if seen.get(l['url'], (False,))[0]), 'ruled_out': dict(why_not.most_common()),
+                          'could_not_read': len(unread), 'best_known_not_read': unread[:5], 'left_for_the_next_run': sum(1 for l in listings if l['url'] not in seen)}
 
 
 KIND_CATEGORY = {'software': 'Software', 'data': 'AI/ML/Data', 'hardware': 'Hardware', 'product': 'Product', 'quant': 'Quant'}
@@ -1227,6 +1460,65 @@ def vansh_rows(data):
         kind = next((k for k in KIND_CATEGORY if k in strong), None) or next((k for k in KIND_CATEGORY if k in weak), None)
         rows.append(dict(x, terms=[f"{x['season']} {VANSH['year']}"] if x.get('season') else None,
                          category=KIND_CATEGORY.get(kind), degrees=[], source=VANSH['name']))
+    return rows
+
+
+ZSHAH_CATEGORY = {'Data & ML/AI': 'AI/ML/Data', 'Security': 'Software'}
+ZSHAH_SPONSORSHIP = {'citizens-only': 'U.S. Citizenship is Required', 'no-sponsorship': 'Does Not Offer Sponsorship', 'offers': 'Offers Sponsorship'}
+
+
+def zshah_rows(data):
+    """zshah101's open jobs, shaped like SimplifyJobs'. A term it guessed counts as unknown."""
+    rows = []
+    for x in data.values():
+        if not x.get('is_open') or not x.get('url'):
+            continue
+        season = str(x.get('season') or '')
+        known = re.fullmatch(rf'{SEASONS} 20\d\d', season, re.I) and not x.get('season_inferred')
+        posted = re.match(r'(\d{4})-(\d\d)-(\d\d)', str(x.get('posted_at') or x.get('first_seen_at') or ''))
+        rows.append({'company_name': x.get('company'), 'title': x.get('title'), 'locations': [x['location']] if x.get('location') else [],
+                     'url': x['url'], 'active': True, 'terms': [season] if known else ['N/A'],
+                     'category': ZSHAH_CATEGORY.get(x.get('category'), x.get('category')), 'degrees': [],
+                     'sponsorship': ZSHAH_SPONSORSHIP.get(x.get('sponsorship'), ''), 'source': ZSHAH['name'],
+                     'date_posted': dt.datetime(*map(int, posted.groups())).timestamp() if posted else None})
+    return rows
+
+
+# resumax writes some places with the country's code in small letters ("Springfield, us", "Porto, pt")
+COUNTRY_CODES = {'us': 'United States', 'ca': 'Canada', 'gb': 'United Kingdom', 'uk': 'United Kingdom', 'ie': 'Ireland', 'de': 'Germany', 'fr': 'France',
+                 'in': 'India', 'cn': 'China', 'sg': 'Singapore', 'jp': 'Japan', 'kr': 'Korea', 'tw': 'Taiwan', 'hk': 'Hong Kong', 'il': 'Israel',
+                 'nl': 'Netherlands', 'es': 'Spain', 'pt': 'Portugal', 'pl': 'Poland', 'mx': 'Mexico', 'br': 'Brazil', 'au': 'Australia',
+                 'ch': 'Switzerland', 'se': 'Sweden', 'no': 'Norway', 'dk': 'Denmark', 'fi': 'Finland', 'it': 'Italy', 'at': 'Austria', 'be': 'Belgium',
+                 'cz': 'Czech Republic', 'ro': 'Romania', 'hu': 'Hungary', 'gr': 'Greece', 'tr': 'Turkey', 'vn': 'Vietnam', 'ph': 'Philippines',
+                 'my': 'Malaysia', 'id': 'Indonesia', 'th': 'Thailand', 'rs': 'Serbia', 'bg': 'Bulgaria', 'ee': 'Estonia', 'lt': 'Lithuania',
+                 'ua': 'Ukraine', 'eg': 'Egypt', 'za': 'South Africa', 'cr': 'Costa Rica', 'co': 'Colombia', 'ar': 'Argentina', 'cl': 'Chile'}
+AGE_DAYS = {'h': 0, 'd': 1, 'w': 7, 'mo': 30}
+
+
+def resumax_rows(md):
+    """resumax's table as listings shaped like SimplifyJobs', each to be read before it's queued (RESUMAX)."""
+    now, rows, header = dt.datetime.now().timestamp(), [], None
+    for line in md.splitlines():
+        if not line.startswith('|') or re.match(r'\|\s*:?-{3}', line):
+            continue
+        cells = [c.strip() for c in line.strip().strip('|').split(' | ')]
+        if [norm(c) for c in cells][:3] == ['company', 'role', 'location']:
+            header = [norm(c) for c in cells]
+            continue
+        if not header or len(cells) != len(header):
+            continue
+        c = dict(zip(header, cells))
+        company = re.search(r'\[([^\]]+)\]\(', c['company'])
+        link = re.search(r'\]\((https?://[^)\s]+)\)', c.get('apply', ''))
+        if not company or not link:
+            continue
+        title = cell_text(c['role'])
+        place = re.sub(r', ([a-z]{2})$', lambda m: ', ' + COUNTRY_CODES.get(m.group(1), m.group(1)), cell_text(c['location']))
+        age = re.match(r'(\d+)\s*(h|d|w|mo)', c.get('age', ''))
+        rows.append({'company_name': html.unescape(company.group(1)).strip(), 'title': title.rstrip('\u2026').rstrip(' ,'), 'locations': [place] if place else [],
+                     'url': html.unescape(link.group(1)), 'active': True, 'terms': None if re.search(rf'\b{SEASONS}\b', title, re.I) else ['N/A'],
+                     'category': None, 'degrees': [], 'sponsorship': '', 'source': RESUMAX['name'], 'read_first': True,
+                     'date_posted': now - int(age.group(1)) * AGE_DAYS[age.group(2)] * 86400 if age else None})
     return rows
 
 
@@ -1325,9 +1617,9 @@ def main():
         jobs_path = os.path.join(folder, 'jobs.txt')
         if not os.path.exists(jobs_path):
             out({'ok': False, 'error': f'no jobs.txt in {folder}'}, 1)
-        simplify, speedy, _, failed, _ = fetch()
-        need_simplify(simplify, failed)
-        table = fame_table(simplify, speedy)
+        got, failed, _ = fetch()
+        need_simplify(got['simplify'], failed)
+        table = fame_table(got['simplify'], got['speedy'])
         if not lock_queue(jobs_path):
             out(BUSY, 1)
         tracked = tracker_index(folder)
@@ -1370,74 +1662,74 @@ def main():
             out({'ok': False, 'error': f'unknown category: {c}', 'categories': ['software', 'data', 'hardware', 'product', 'quant']}, 1)
         cats |= CATEGORIES[key]
 
-    simplify, speedy, vansh, failed, old = fetch()
+    got, failed, old = fetch()
+    simplify, speedy, vansh = got['simplify'], got['speedy'], got['vansh']
     if a.append:
         need_simplify(simplify, failed)
     wanted, skips, sites = wanted_roles(profile), skip_names(profile), skip_sites(profile)
-    # A job on both lists is taken from SimplifyJobs. A closed SimplifyJobs entry matches only by link or job ID:
-    # by company and title, an old closed posting would hide this year's open one.
-    all_links, open_links, open_names = set(), set(), set()
+    # A job on several lists is taken from SimplifyJobs, then from the first list that has it. A closed SimplifyJobs entry
+    # matches only by link or job ID: by company and title, an old closed posting would hide this year's open one.
+    all_links, open_links, open_names = set(), set(), {}
     for x in simplify:
         keys = posting_keys(x.get('url'), x.get('company_name'))
         all_links |= keys
         if x.get('active') and x.get('is_visible', True):
             open_links |= keys
-            open_names.add(name_key(x.get('company_name'), x.get('title')))
-    extra, seen_speedy = [], set()
-    counted = {'rows': len(speedy), 'on_simplifyjobs': 0, 'closed_on_simplifyjobs': 0, 'on_both_speedyapply_lists': 0}
-    for x in speedy:
-        keys = posting_keys(x['url'], x['company_name'])
-        named = {name_key(x['company_name'], x['title'])} - {None}
-        if keys & open_links or named & open_names:
-            counted['on_simplifyjobs'] += 1
-        elif keys & all_links:
-            counted['closed_on_simplifyjobs'] += 1
-        elif (keys | named) & seen_speedy:
-            counted['on_both_speedyapply_lists'] += 1
-        else:
-            extra.append(x)
-        seen_speedy |= keys | named
-    counted['added_by_speedyapply'] = len(extra)
+            add_name(open_names, x)
+    extra, seen_links, seen_names, counted = [], set(), {}, {}
+    for name, rows in (('speedyapply', speedy), (ZSHAH['name'], got['zshah']), (RESUMAX['name'], got['resumax'])):
+        n = counted[name] = {'rows': len(rows), 'on_simplifyjobs': 0, 'closed_on_simplifyjobs': 0, 'on_another_list': 0, 'new': 0}
+        for x in rows:
+            keys = posting_keys(x['url'], x['company_name'])
+            if keys & open_links or named_here(open_names, x):
+                n['on_simplifyjobs'] += 1
+            elif keys & all_links:
+                n['closed_on_simplifyjobs'] += 1
+            elif keys & seen_links or named_here(seen_names, x):
+                n['on_another_list'] += 1
+            else:
+                extra.append(x)
+                n['new'] += 1
+            seen_links |= keys
+            add_name(seen_names, x)
 
-    # vanshb03's links say nothing (short links), so a row the other lists have is found by company and title or as
+    # vanshb03's links say nothing (short links), so a row the other lists have is found by company, title and city or as
     # the same role; those rows only confirm a SimplifyJobs term below. The rest are looked up after filtering.
     as_role = lambda x: role_posting(x.get('company_name'), [x.get('title')], ', '.join(x.get('locations') or []), x.get('url'))
-    listed = role_index(as_role(x) for x in simplify + speedy if x.get('active', True) and x.get('is_visible', True))
+    listed = role_index(as_role(x) for x in simplify + speedy + got['zshah'] if x.get('active', True) and x.get('is_visible', True))
     vansh_extra, vansh_count = [], {'rows': len(vansh), 'on_other_lists': 0}
     for x in vansh:
-        if name_key(x['company_name'], x['title']) in open_names | seen_speedy or find_same_role(as_role(x), listed):
+        if named_here(open_names, x) or named_here(seen_names, x) or find_same_role(as_role(x), listed):
             vansh_count['on_other_lists'] += 1
         else:
             vansh_extra.append(x)
-    # SimplifyJobs' "N/A" terms (NA_DAYS): confirmed by another list, or recent with a title that clearly fits; not one
-    # vanshb03 lists for another season.
-    confirm = role_index([as_role(x) for x in speedy] + [as_role(x) for x in vansh if term in (x.get('terms') or [])])
+    # Unknown terms (term_unknown): confirmed by another list, or recent with a title that clearly fits; an older one with such a
+    # title is read first. Not one vanshb03 lists for another season.
+    dated = speedy + [x for x in got['zshah'] + vansh if term in (x.get('terms') or [])]
+    confirm, confirm_links = role_index(map(as_role, dated)), {k for x in dated for k in posting_keys(x['url'], x['company_name'])}
     elsewhen = role_index(as_role(x) for x in vansh if x.get('terms') and term not in x['terms'])
-    na = {'confirmed_by_another_list': 0, 'recent_and_fitting': 0, 'other_season_on_vanshb03': 0, 'left_out': 0}
+    unknown = {'confirmed_by_another_list': 0, 'recent_and_fitting': 0, 'to_read_first': 0, 'other_season_on_vanshb03': 0, 'left_out': 0}
     recent = (dt.datetime.now() - dt.timedelta(days=NA_DAYS)).timestamp()
-    for x in simplify:
-        if x.get('terms') != ['N/A'] or not x.get('active') or not x.get('is_visible', True):
+    for x in simplify + extra:
+        if not x.get('active') or not x.get('is_visible', True) or not term_unknown(x, term):
             continue
-        if posting_keys(x.get('url'), x.get('company_name')) & seen_speedy or find_same_role(as_role(x), confirm):
+        if posting_keys(x.get('url'), x.get('company_name')) & confirm_links or find_same_role(as_role(x), confirm):
             x['terms'] = None  # the title decides, as for speedyapply's rows
-            na['confirmed_by_another_list'] += 1
+            unknown['confirmed_by_another_list'] += 1
         elif find_same_role(as_role(x), elsewhen):
-            na['other_season_on_vanshb03'] += 1
-        elif (x.get('date_posted') or 0) >= recent and role_fits(x.get('title'), wanted) is True:
-            x['terms'] = None
-            na['recent_and_fitting'] += 1
+            unknown['other_season_on_vanshb03'] += 1
+        elif role_fits(x.get('title'), wanted) is True:
+            old_or_over = x['terms'] != ['N/A'] or (x.get('date_posted') or 0) < recent
+            x.update(terms=None, term_unknown=True, read_first=x.get('read_first') or old_or_over)
+            unknown['to_read_first' if x['read_first'] else 'recent_and_fitting'] += 1
         else:
-            na['left_out'] += 1
+            unknown['left_out'] += 1
 
     cutoff = (dt.datetime.now() - dt.timedelta(days=a.days)).timestamp() if a.days else None
     tracked = tracker_index(folder)
     jobs_path = os.path.join(folder, 'jobs.txt')
     queued, lines = jobs_keys(jobs_path)
-    # Roles to leave out under another link: applied to (tracker rows not Skipped), or waiting in the queue above
-    # '# done' (a line below it was handled; a closed posting's twin is still worth adding).
-    applied = applied_roles({id(r): r for r in tracked.values()}.values())
-    done_at = next((i for i, l in enumerate(lines) if l.strip().lower() == '# done'), len(lines))
-    waiting = role_index(role_posting(q[1], [q[2]], q[3], q[0]) for q in map(note_parts, lines[:done_at]) if q and q[2])
+    handled = Handled(tracked, lines)
     kw = [norm(k) for k in a.keyword]
     ex = [norm(k) for k in a.exclude_keyword]
 
@@ -1487,25 +1779,19 @@ def main():
             skipped['sponsorship'] += 1; continue
         if cutoff and (x.get('date_posted') or 0) < cutoff:
             skipped['too_old'] += 1; continue
-        keys = posting_keys(x.get('url'), x.get('company_name'))
-        if (keys | {name_key(x.get('company_name'), x.get('title'))}) & tracked.keys():
-            skipped['already_tracked'] += 1; continue
-        if keys & queued:
-            skipped['already_in_jobs_txt'] += 1; continue
-        here = role_posting(x.get('company_name'), [x.get('title')], ', '.join(x.get('locations') or []), x.get('url'))
-        if find_same_role(here, applied):
-            skipped['same_role_applied'] += 1; continue
-        if find_same_role(here, waiting):
-            skipped['same_role_queued'] += 1; continue
+        why, had_closed = handled.check(x, x.get('url'))
+        if why:
+            skipped[why] += 1; continue
+        if had_closed:
+            x.update(open_again=True, read_first=True)
         results.append(x)
 
     results.sort(key=lambda x: -(x.get('date_posted') or 0))
-    seen, unique = set(), []
-    for x in results:  # the same role is sometimes listed twice under different links
-        key = (norm(x.get('company_name')), norm(x.get('title')))
-        if key not in seen:
-            seen.add(key)
+    seen, unique = {}, []
+    for x in sorted(results, key=lambda x: bool(x.get('read_first'))):  # the same role is sometimes listed twice under different links
+        if not named_here(seen, x):
             unique.append(x)
+        add_name(seen, x)
     skipped['duplicate_listing'] = len(results) - len(unique)
     # vanshb03's rows get their real link here, newest first, only until the limit is reached; one whose real link a
     # list, the tracker or the queue already has is dropped, and so is one that leads to LinkedIn.
@@ -1515,7 +1801,7 @@ def main():
     except (OSError, ValueError):
         go_links = {}
     vansh_count.update(looked_up=0, lookup_failed=0, known_after_lookup=0, not_looked_up=0)
-    results, known = [], all_links | tracked.keys() | queued | {k for x in speedy for k in posting_keys(x['url'], x['company_name'])}
+    results, on_lists = [], all_links | seen_links
     failed_in_a_row = 0  # a blocked or hanging service: stop after three, so the run neither stalls nor fails quietly
     lookups_from = time.time()
     for x in unique:
@@ -1535,40 +1821,45 @@ def main():
             vansh_count['hint'] = ("Couldn't reach go.vansh.nyc, which vanshb03's links go through, so its jobs were left out. "
                                    "To add them, allow go.vansh.nyc in the Claude app's settings for code execution (network access), "
                                    "or turn on network access for the agent in ChatGPT.")
-        here = role_posting(x['company_name'], [x['title']], ', '.join(x.get('locations') or []), real)
-        if real and ('linkedin.com' in real.lower() or posting_keys(real, x['company_name']) & known
-                     or find_same_role(here, applied) or find_same_role(here, waiting)):
+        why, had_closed = handled.check(x, real) if real else (None, False)
+        if real and ('linkedin.com' in real.lower() or posting_keys(real, x['company_name']) & on_lists or why):
             vansh_count['known_after_lookup'] += 1
         elif real and site_listed(real, sites):  # its short link hid the site until now
             skipped['skip_site'] += 1
         elif real:
-            results.append(dict(x, url=real))
+            results.append(dict(x, url=real, **({'open_again': True, 'read_first': True} if had_closed else {})))
     if go_links:
         try:
             json.dump(go_links, open(links_path, 'w', encoding='utf-8'))  # temp folder only
         except OSError:
             pass
     vansh_count['added'] = sum(1 for x in results if x.get('source') == VANSH['name'])
+    first = [x for x in results if x.get('read_first')]  # read before they're added (READ_FIRST)
+    results = [x for x in results if not x.get('read_first')]
     # Rows not looked up are counted as matches: most are new (24 of 40 were, 2026-11-20).
     total_matches = len(results) + vansh_count['not_looked_up']
     if a.limit is not None:
         results = results[:a.limit]
-    listings = [{
+    source = lambda x: x['source'] if str(x.get('source') or '').startswith(('speedyapply', ZSHAH['name'], RESUMAX['name'], VANSH['name'])) else 'SimplifyJobs'
+    listing = lambda x: {
         'company': x['company_name'], 'role': x['title'], 'locations': x.get('locations', []),
         'posted': dt.date.fromtimestamp(x['date_posted']).isoformat() if x.get('date_posted') else '',
         'category': x.get('category'), 'degrees': x.get('degrees', []), 'sponsorship': x.get('sponsorship'),
-        'url': x.get('url'), 'source': x['source'] if str(x.get('source') or '').startswith(('speedyapply', VANSH['name'])) else 'SimplifyJobs',
-    } for x in results]
+        'url': x.get('url'), 'source': source(x), **{k: True for k in ('term_unknown', 'read_first', 'open_again') if x.get(k)}}
+    listings, first = list(map(listing, results)), list(map(listing, first))
 
     added, order, ruled = 0, {}, {}
-    if a.append and listings:
+    checked = load_checked()
+    tried = sum(l['url'] in checked for l in first)
+    first = [l for l in first if l['url'] not in checked]
+    read_first = {'to_read': len(first), 'tried_in_the_last_week': tried}
+    if a.append and (listings or first):
         if not lock_queue(jobs_path):
             out(BUSY, 1)
         # jobs.txt as it is now: looking up the links above takes a while, and a batch may have marked its picks since.
         now_queued, lines = jobs_keys(jobs_path)
         listings = [l for l in listings if not posting_keys(l['url'], l['company']) & (now_queued - queued)]
-        new_lines = [f"{l['url']}  # {l['company']} | {l['role']} | {', '.join(l['locations'][:3])} | posted {l['posted']}"
-                     for l in listings]
+        new_lines = [note_line(l) for l in listings]
         done_at = next((i for i, l in enumerate(lines) if l.strip().lower() == '# done'), len(lines))
         pending, rest = lines[:done_at], lines[done_at:]
         while pending and not pending[-1].strip():
@@ -1580,28 +1871,49 @@ def main():
         write_lines(jobs_path, merged)
         unlock_queue()  # a batch may pick while the new postings are read
         place = {line.split()[0]: i for i, line in enumerate(merged) if line.strip()}
-        seen_now = read_new(sorted(listings, key=lambda l: place.get(l['url'], len(merged))), profile, tracked, term, wanted,
-                            max(started + READ_BY, time.monotonic() + 15))
-        ruled = {url: why for url, (_, why, _) in seen_now.items() if why}
-        off = {url for url, (_, why, dates) in seen_now.items() if dates and not why}
-        order = {'read': sum(1 for was_read, *_ in seen_now.values() if was_read)}
+        first.sort(key=lambda l: l['posted'], reverse=True)
+        first.sort(key=lambda l: fame_level(l['company'], table) or 4)
+        room = len(first) if a.limit is None else max(0, a.limit - len(listings))
+        seen_now = read_new(sorted(listings, key=lambda l: place.get(l['url'], len(merged))) + first[:room], profile, tracked, term, wanted,
+                            max(started + READ_BY, time.monotonic() + 15), us_cities(simplify))
+        mine = {l['url'] for l in listings}
+        ruled = {url: why for url, (_, why, *_) in seen_now.items() if why and url in mine}
+        off = {url for url, (_, why, dates, _) in seen_now.items() if dates and not why and url in mine}
+        order = {'read': sum(1 for url, (was_read, *_) in seen_now.items() if was_read and url in mine)}
         order['not_read'] = len(new_lines) - order['read']
         import fetch_posting
-        if (ruled or off) and not lock_queue(jobs_path):
-            ruled, order['queue_note'] = {}, 'Another batch was using jobs.txt, so new jobs that rule the user out are still in the queue.'
-        elif ruled or off:
+        above, below, tally = read_first_lines(first[:room], seen_now, checked, table)
+        save_checked(checked)
+        if (ruled or off or above or below) and not lock_queue(jobs_path):
+            ruled, above, below, order['queue_note'] = {}, [], [], 'Another batch was using jobs.txt, so new jobs that rule the user out are still in the queue.'
+        elif ruled or off or above or below:
             fetch_posting.move_skips(jobs_path, ruled)
             fetch_posting.write_marks(jobs_path, {}, off)
-            write_lines(jobs_path, sort_queue(read_lines(jobs_path), recent_counts(tracked)))
+            lines = read_lines(jobs_path)
+            done_at = next((i for i, l in enumerate(lines) if l.strip().lower() == '# done'), len(lines))
+            # Another search may have added one of these meanwhile, and two requisitions of one role count once.
+            kept, queue_now = [], Handled({}, lines[:done_at])
+            for line in above:
+                q = note_parts(line)
+                here = role_posting(q[1], [q[2]], q[3], q[0])
+                if not any(k in queue_now.lines for k in posting_keys(q[0], q[1])) and not find_same_role(here, queue_now.waiting):
+                    kept.append(line)
+                    for k in here['keys']:
+                        queue_now.waiting.setdefault(k, []).append(here)
+            above = kept
+            tail = ['# done'] + below + lines[done_at + 1:] if below or done_at < len(lines) else []
+            write_lines(jobs_path, sort_queue(lines[:done_at] + above + tail, recent_counts(tracked)))
         order['ruled_out'] = dict(collections.Counter(ruled.values()).most_common())
+        read_first.update(tally, added=len(above))
         listings = [l for l in listings if l['url'] not in ruled]
-        added = len(listings)
+        added = len(listings) + len(above)
         order.update(sort_summary(read_lines(jobs_path)))
 
     down = {f['source'] for f in failed}
-    out({'ok': True, 'sources': [r for r in [REPO] + [s['repo'] for s in SPEEDY] + [VANSH['repo']] if r not in down], 'sources_failed': failed,
+    out({'ok': True, 'sources': [r for r in [REPO] + [s['repo'] for s in SPEEDY] + [ZSHAH['repo'], RESUMAX['repo'], VANSH['repo']] if r not in down],
+         'sources_failed': failed,
          **({'sources_from_older_copy': old} if old else {}),
-         'speedyapply': counted, 'vanshb03': vansh_count, 'simplifyjobs_na_terms': na, 'term': term, 'filters': {
+         **counted, 'vanshb03': vansh_count, 'unknown_terms': unknown, 'read_first': read_first, 'term': term, 'filters': {
         'categories': a.category, 'locations': a.location, 'keywords': a.keyword, 'exclude_keywords': a.exclude_keyword,
         'degree': degree, 'drop_no_sponsorship_postings': drop_no_sponsor,
         'drop_citizenship_required': drop_citizenship, 'below_senior': below, 'days': a.days}, 'defaults_from_profile': defaults_used,
