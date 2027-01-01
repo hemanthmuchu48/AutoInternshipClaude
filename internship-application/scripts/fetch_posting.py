@@ -2334,6 +2334,31 @@ NEW_SIGN_IN = ['ultipro.com', 'ukg.net', 'paycomonline.net', 'clearcompany.com']
 SIGN_IN_COUNT = '.pick-sign-ins'  # in the batch's folder: how many it has, since the marks in jobs.txt only name the day
 
 
+# A hold for a site that didn't answer ("held: site did not load 2026-12-29", "held: careers site down 2026-12-24"), however a
+# batch worded it. It used to count as the user's own, so nothing ever took these jobs up again: 53 of them by 2027-01-01, most
+# on iCIMS, down since 2026-12-17. After SITE_RETRY_DAYS the pick tries the site again. Not "shows only a sign-in page": that
+# page did load.
+SITE_HELD = re.compile(r"\s*\|\s*held: (?![^|]*sign-in)[^|]*?\b(?:(?:did not|didn't|not) load|(?:site|page|icims|taleo|workday)\b[^|]*?\bdown|not responding|"
+                       r"unreachable|timed? ?out)\b[^|]*?(?=\s*(?:\||$))", re.I)
+SITE_RETRY_DAYS = 3
+SITE_RETRIES = 1  # sites still down per pick: one that hangs takes 20 seconds to say so, and the next pick tries the next one
+NO_ANSWER = re.compile(r"couldn't connect|the site answered 5\d\d|answer broke off|limiting requests")  # get()'s words for it
+
+
+def site_hold(line, today):
+    """None without a SITE_HELD mark, else True when it's time to try the site again."""
+    m = SITE_HELD.search(line)
+    if not m:
+        return None
+    d = re.search(r'\d{4}-\d{2}-\d{2}', m.group(0))
+    return not d or (today - dt.date.fromisoformat(d.group(0))).days >= SITE_RETRY_DAYS
+
+
+def site_name(url):
+    """The part of a host its companies share: "careers-northwind.icims.com" is "icims.com", and when one is down, all are."""
+    return '.'.join(urllib.parse.urlparse(url).netloc.lower().split(':')[0].split('.')[-2:])
+
+
 def sign_ins_so_far(out_dir):
     try:
         with open(os.path.join(out_dir, SIGN_IN_COUNT), encoding='utf-8') as f:
@@ -2369,7 +2394,7 @@ def with_tag(line, tag):
     m = re.match(r'\s*https?://\S+', line)
     if not m or '#' not in line[m.end():]:
         return line
-    base = PICKED.sub('', AUTO_HELD.sub('', line)).rstrip()
+    base = PICKED.sub('', SITE_HELD.sub('', AUTO_HELD.sub('', line))).rstrip()
     return f'{base} | {tag}' if tag else base
 
 
@@ -2461,7 +2486,8 @@ def pick_batch(a, status, rows, tracker_note):
     """Go down the queue until a.pick postings are ready, for one batch.
 
     Batches used to fetch and screen the top of jobs.txt, then sort out by hand, over several rounds, what the
-    queue already said or what a title gives away: lines the user held or put on profile.json's skipCompanies,
+    queue already said or what a title gives away: lines the user held (not a site that was down, which is tried again: SITE_HELD)
+    or put on profile.json's skipCompanies,
     titles of other kinds of role (roleTypes) or another term, a third posting from one company, a second from
     one iCIMS site, a third that needs its own sign-in (NEW_SIGN_IN). A call with links plus --jobs and no --limit screened the whole queue (~470 links in 10
     minutes). Here each of those is decided before fetching, and the fetch stops at a.pick postings, so one call
@@ -2544,6 +2570,7 @@ def pick_batch(a, status, rows, tracker_note):
     # Jobs whose dates don't fit come last (fi.DATES_OFF). One found out only now is kept in `later` and tried again, without
     # reading it twice, once the jobs whose dates fit are through.
     later, off = {}, set()
+    down = set()  # site_name()s that still don't answer
     waiting = collections.deque(sorted(range(len(top)), key=lambda i: fi.dates_off(top[i])))
     while waiting and len(picks) < a.pick:
         i = waiting.popleft()
@@ -2560,8 +2587,16 @@ def pick_batch(a, status, rows, tracker_note):
         if picked_on(parts, day):
             passed['picked earlier today'] = passed.get('picked earlier today', 0) + 1
             continue
-        if any(not AUTO_HELD.match(' | ' + h) for h in holds):
+        retry = site_hold(line, today)
+        if any(not AUTO_HELD.match(' | ' + h) and not SITE_HELD.match(' | ' + h) for h in holds):
             passed['held by you'] = passed.get('held by you', 0) + 1
+            continue
+        if retry is False or (retry and site_name(url) not in down and len(down) >= SITE_RETRIES):
+            passed['site was down'] = passed.get('site was down', 0) + 1
+            continue
+        if retry and site_name(url) in down:
+            tags[i] = f'held: site did not load {day}'
+            passed['site still down'] = passed.get('site still down', 0) + 1
             continue
         if company and fi.skip_listed(company, skips):
             passed['on your skip list'] = passed.get('on your skip list', 0) + 1
@@ -2619,9 +2654,16 @@ def pick_batch(a, status, rows, tracker_note):
         else:
             attempts += 1
             number = start + attempts
-            # a job marked for its dates may have a Skipped row from when they still counted
-            known = [r for r in rows if not fi.was_skipped(r)] if fi.dates_off(line) else rows
+            # a job marked for its dates, or open again, may have a Skipped row from when that still counted
+            known = [r for r in rows if not fi.was_skipped(r)] if fi.skip_forgiven(line) else rows
             item, p = fetch_item(number, url, a.out_dir, status, known, blocked, company)
+            # Workday's "too many requests" isn't a site that's down: its postings go to the browser.
+            if retry and not item.get('ok') and NO_ANSWER.search(item.get('error') or '') and not site_name(url).startswith('myworkday'):
+                attempts -= 1  # nothing was read, so its number is free again
+                down.add(site_name(url))
+                tags[i] = f'held: site did not load {day}'
+                passed['site still down'] = passed.get('site still down', 0) + 1
+                continue
             if not item.get('ok') and company:  # unread postings: the queue's note says what they are
                 item.update({'company': company, 'role': title, 'from_note': True})
             why = ruled_out(item, p, url, title, status, term, wanted)

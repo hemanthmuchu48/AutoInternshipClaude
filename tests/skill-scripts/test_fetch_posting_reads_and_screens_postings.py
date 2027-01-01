@@ -566,7 +566,26 @@ class ReadsRolesAndDegrees(unittest.TestCase):
 
     def test_new_grad_jobs_are_not_internships(self):
         self.assertTrue(fi.not_internship('Software Engineer, New Grad 2027', 'Summer 2027'))
+        self.assertTrue(fi.not_internship('Intern Conversion - Software Engineer', 'Summer 2027'))  # for the company's own interns
         self.assertFalse(fi.not_internship('Software Engineering Intern', 'Summer 2027'))
+
+
+class KnowsTerms(unittest.TestCase):
+    def test_a_term_is_over_once_its_season_ends(self):
+        day = mock.Mock(wraps=dt.date, today=lambda: dt.date(2027, 1, 1))
+        with mock.patch.object(fi.dt, 'date', day):
+            for term, over in (('Summer 2026', True), ('Fall 2026', True), ('Winter 2026', True), ('Winter 2027', False), ('Summer 2027', False), ('N/A', False)):
+                self.assertEqual(fi.term_over(term), over, term)
+            self.assertTrue(fi.term_unknown({'terms': ['Summer 2026', 'Fall 2026']}, 'Summer 2027'))
+            for terms in (['Summer 2026', 'Summer 2027'], ['Fall 2026', 'Winter 2027'], None):
+                self.assertFalse(fi.term_unknown({'terms': terms}, 'Summer 2027'), terms)
+
+    def test_the_terms_a_posting_names(self):
+        for text, other in (('Our Summer 2027 internship.', False), ('Spring/Summer 2027 internship.', False), ('2027 Summer Intern', False), ('Join us for Fall 2026.', True),
+                            ('This is a Spring 2027 co-op.', True), ('You will graduate in Spring 2028.', False), ('Enrolled for the Fall 2027 semester.', False),
+                            ('Build data tools.', False)):
+            self.assertEqual(fi.posting_other_term({'role': 'Data Intern', 'description': text}, 'Summer 2027'), other, text)
+        self.assertTrue(fi.posting_other_term({'role': 'Data Intern, Fall 2026', 'description': 'Also in Summer 2027.'}, 'Summer 2027'))
 
 
 class TellsPostingsApart(unittest.TestCase):
@@ -593,6 +612,24 @@ class TellsPostingsApart(unittest.TestCase):
             self.assertTrue(fi.posting_keys(a) & fi.posting_keys(b), a)
             self.assertNotEqual(fp.url_key(a), fp.url_key(other), other)
             self.assertFalse(fi.posting_keys(a) & fi.posting_keys(other), other)
+
+
+class KnowsWhatWasDone(unittest.TestCase):
+    """What a line below '# done' and a tracker row say: a posting that had only closed can open again."""
+
+    def test_a_done_lines_reason(self):
+        start = 'https://careers.example.com/jobs/1  # Contoso | Data Intern | Springfield, IL | posted 2026-12-01 | fame 4'
+        for said, kind in ((' | skipped: posting closed', 'closed'), (' | picked 2026-12-02 | skipped: closed', 'closed'), (' # skipped: posting closed', 'closed'),
+                           ('', 'see tracker'), (' | picked 2026-12-02', 'see tracker'), (' | skipped: already in the tracker', 'see tracker'),
+                           (' | skipped: U.S. citizenship required', 'stands'), (' | picked 2026-12-02 | submitted 2026-12-02', 'stands'),
+                           (' | skipped: posting closed; also no F-1', 'stands')):
+            self.assertEqual(fi.done_kind(start + said), kind, said)
+        self.assertEqual(fi.done_kind('https://careers.example.com/jobs/1  # submitted'), 'stands')
+
+    def test_places(self):
+        for a, b, same in (('Springfield, IL', 'Portland, OR', False), ('Springfield, IL', 'HQ Springfield IL', True), ('Springfield, IL', '', True),
+                           ('Remote in USA', 'Remote (US)', True), ('NYC', 'New York, NY', True)):
+            self.assertEqual(fi.same_place(fi.place_set(a), fi.place_set(b)), same, (a, b))
 
 
 def listing(n, title='Software Engineering Intern', company='Northwind Labs', **extra):
@@ -660,6 +697,107 @@ class AddsNewPostings(FakesSites):
             fi.unlock_queue()
             for f in self.temp.glob('*.json'):  # the next run downloads the list again
                 f.unlink()
+
+    def tracker(self, *rows):
+        """Made-up tracker rows: (job number, status, next_step, place)."""
+        rows = [{'id': f'A{n}', 'company': 'Northwind Labs', 'role': 'Software Engineering Intern', 'status': status, 'next_step': why, 'location': place,
+                 'date_added': '2026-11-01', 'posting_url': f'https://careers.example.com/jobs/{n}'} for n, status, why, place in rows]
+        index = {}
+        for row in rows:
+            for k in fi.posting_keys(row['posting_url']) | {fi.name_key(row['company'], row['role'])}:
+                if k not in index or fi.standing(row) < fi.standing(index[k]):
+                    index[k] = row
+        p = mock.patch.object(fi, 'tracker_index', lambda folder: index)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def tidied(self):
+        """The job numbers still above '# done' after --tidy."""
+        fi.unlock_queue()
+        with mock.patch.object(fi, 'cached_categories', dict):
+            fi.tidy(str(self.folder))
+        fi.unlock_queue()
+        return sorted(l.split()[0].rsplit('/', 1)[1] for l in self.queue()[0].splitlines() if l.strip())
+
+    def test_one_title_in_two_cities_is_two_jobs(self):
+        for status, why in (('Submitted', ''), ('Skipped', 'U.S. citizenship required')):
+            with self.subTest(status=status):
+                self.tracker((90, status, why, 'Springfield, IL'))
+                self.jobs.write_text('', encoding='utf-8')
+                portland = {'@type': 'Place', 'address': {'@type': 'PostalAddress', 'addressLocality': 'Portland', 'addressRegion': 'OR', 'addressCountry': 'US'}}
+                page = 'https://careers.example.com/jobs/1', 200, job_page(title='Software Engineering Intern', description=SUMMER, jobLocation=portland), None
+                out, _ = self.run_append((fi.SOURCE, 200, [listing(1, locations=['Portland, OR']), listing(2)], None), page, self.page(2, SUMMER))
+                self.assertEqual(out['added_to_jobs_txt'], 1)
+                self.assertNotIn('jobs/2 ', self.jobs.read_text(encoding='utf-8'))
+                self.assertEqual(self.tidied(), ['1'])
+                fi.unlock_queue()
+                for f in self.temp.glob('*.json'):
+                    f.unlink()
+
+    def test_a_term_that_is_over_is_read_first(self):
+        over = {'terms': ['Summer 2020']}
+        lists = (fi.SOURCE, 200, [listing(1, **over), listing(2, 'Data Science Intern', **over), listing(3, 'Data Analyst Intern', **over),
+                                  listing(4, 'Backend Engineer Intern', **over), listing(5, 'Quality Intern', **over)], None)
+        pages = (self.page(1, SUMMER), self.page(2, 'This is a Fall 2026 internship.', 'Data Science Intern'), ('https://careers.example.com/jobs/3', 403, '', None),
+                 self.page(4, 'You will write Python. This is a part-time internship during the school year.', 'Backend Engineer Intern'))
+        self.jobs.write_text('# done\n', encoding='utf-8')
+        out, _ = self.run_append(lists, *pages)
+        above, below = self.queue()
+        self.assertEqual((out['matches'], out['added_to_jobs_txt'], out['read_first']['to_read'], out['read_first']['could_not_read']), (0, 1, 4, 1))
+        self.assertIn('jobs/1 ', above)
+        self.assertRegex(below, r'jobs/2 .*\| skipped: the posting names another term')
+        self.assertRegex(below, r'jobs/4 .*\| skipped: ')
+        for n in (3, 5):  # not readable, and a title that names no kind of role
+            self.assertNotIn(f'jobs/{n} ', above + below)
+        fi.unlock_queue()
+        out, _ = self.run_append(lists, *pages)
+        self.assertEqual((out['added_to_jobs_txt'], out['read_first']['to_read'], out['read_first']['tried_in_the_last_week']), (0, 0, 1))
+
+    def test_a_job_that_had_closed_comes_back_when_it_is_open(self):
+        gone = ('https://careers.example.com/jobs/2', 200, '<p>This position has been filled.</p>', None)
+        self.tracker((1, 'Skipped', 'Posting closed', 'Springfield, IL'), (3, 'Skipped', 'Posting closed; U.S. citizenship required', 'Portland, OR'))
+        before = ['# done', 'https://careers.example.com/jobs/1  # Northwind Labs | Software Engineering Intern | Springfield, IL | posted 2026-11-01',
+                  'https://careers.example.com/jobs/2  # Northwind Labs | Data Intern | Springfield, IL | posted 2026-11-01 | skipped: posting closed']
+        self.jobs.write_text('\n'.join(before) + '\n', encoding='utf-8')
+        out, _ = self.run_append((fi.SOURCE, 200, [listing(1), listing(2, 'Data Intern'), listing(3, locations=['Portland, OR'])], None),
+                                 self.page(1, SUMMER), gone, self.page(3, SUMMER))
+        above, below = self.queue()
+        self.assertEqual(out['added_to_jobs_txt'], 1)
+        self.assertRegex(above, r'jobs/1 .*\| open again')
+        self.assertNotIn('jobs/3 ', above + below)
+        self.assertEqual(below.count('jobs/2 '), 1)  # still closed: no second line
+        self.assertEqual(self.tidied(), ['1'])
+
+    def test_adds_from_the_two_automatic_lists(self):
+        job_of = lambda n, title, **extra: {'company': 'Contoso', 'title': title, 'location': 'Springfield, IL', 'url': f'https://careers.example.com/jobs/{n}', 'is_open': True,
+                                            'season': 'Summer 2027', 'season_inferred': False, 'sponsorship': 'unknown', 'category': 'Software', 'posted_at': '2026-12-01T00:00:00Z', **extra}
+        zshah = {str(n): x for n, x in enumerate([job_of(1, 'Software Engineer Intern'), job_of(2, 'Data Engineer Intern', is_open=False), job_of(3, 'Backend Engineer Intern', season='Fall 2026')])}
+        row = '| **[{0}](https://lists.example.com/{0})** \U0001f195 | {1} | {2} | [Apply](https://careers.example.com/jobs/{3}) | <a href="https://lists.example.com/t">Tailor</a> | 3d |'
+        resumax = '\n'.join(['| Company | Role | Location | Apply | Tailor | Age |', '|---|---|---|:--:|:--:|--:|', row.format('northwind-jobs', 'Software Engineering\u2026', 'Springfield, us', 5),
+                             row.format('northwind-jobs', 'Data Engineering Intern', 'Porto, pt', 6), row.format('northwind-jobs', 'Data Science Intern', 'Springfield, us', 7),
+                             row.format('fabrikam-jobs', 'Backend Engineer Intern', 'Reykjavik', 8), row.format('fabrikam-jobs', 'Web Developer Intern', 'Springfield', 9)])
+        self.jobs.write_text('', encoding='utf-8')
+        pages = [self.page(n, SUMMER, t) for n, t in ((1, 'Software Engineer Intern'), (5, 'Software Engineering Intern'), (6, 'Data Engineering Intern'))]
+        for n, t, city in ((8, 'Backend Engineer Intern', 'Reykjavik'), (9, 'Web Developer Intern', 'Springfield')):  # a city named alone
+            place = {'@type': 'Place', 'address': {'@type': 'PostalAddress', 'addressLocality': city}}
+            pages.append((f'https://careers.example.com/jobs/{n}', 200, job_page(title=t, description=SUMMER, jobLocation=place), None))
+        out, _ = self.run_append((fi.SOURCE, 200, [listing(40, 'Data Analyst Intern', active=False)], None), (fi.ZSHAH['url'], 200, zshah, None), (fi.RESUMAX['url'], 200, resumax, None),
+                                 *pages, ('https://careers.example.com/jobs/7', 403, '', None))
+        text = self.jobs.read_text(encoding='utf-8')
+        self.assertEqual(out['added_to_jobs_txt'], 3, out)
+        above, below = text.split('# done')
+        self.assertIn('jobs/9 ', above)
+        self.assertRegex(below, r'jobs/8 .*\| skipped: not in the U\.S\.')
+        self.assertIn('jobs/1  # Contoso | Software Engineer Intern | Springfield, IL', text)
+        self.assertRegex(text, r'jobs/5  # Northwind Labs \| Software Engineering Intern \| Springfield, IL')  # named from the posting, not the list
+        for n in (2, 3, 6, 7):  # closed, another term, abroad, not readable
+            self.assertNotIn(f'jobs/{n} ', text)
+
+    def test_a_new_list_that_is_down_does_not_stop_the_search(self):
+        self.jobs.write_text('', encoding='utf-8')
+        out, code = self.run_append((fi.SOURCE, 200, [listing(1)], None), self.page(1, SUMMER))
+        self.assertEqual((code, out['added_to_jobs_txt']), (0, 1))
+        self.assertIn(fi.ZSHAH['repo'], [f['source'] for f in out['sources_failed']])
 
     def test_nothing_is_added_without_simplifyjobs(self):
         self.jobs.write_text('https://careers.example.com/jobs/9  # Contoso | Data Intern\n', encoding='utf-8')
