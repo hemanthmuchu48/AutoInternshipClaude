@@ -21,7 +21,8 @@ Added 2026-11-08, when a third of the queue was on other sites: iCIMS, Atlassian
 often answer 410), Amazon, TikTok and ByteDance pages, and any page with a schema.org JobPosting (Meta, Jibe,
 Eightfold). Added 2026-11-24, when a third of batch picks were unread and several of those turned out to start too
 early: Workable, Paylocity and SuccessFactors career sites (jobs.<company>.com/job/...). Eightfold got its own
-reader on 2026-12-17 (see eightfold()), UKG (UltiPro) on 2026-12-22 (see ukg()), ADP on 2026-12-26 (see adp()). Anything else, or a lookup that fails, is reported so that posting can be
+reader on 2026-12-17 (see eightfold()), UKG (UltiPro) on 2026-12-22 (see ukg()), ADP on 2026-12-26 (see adp()), Cornerstone on
+2027-01-01 (see cornerstone()). Anything else, or a lookup that fails, is reported so that posting can be
 opened in the browser as before. LinkedIn is never read.
 
 A posting page can still list a job the site that holds its form has closed, or point to another site for the form
@@ -113,7 +114,8 @@ ALLOW = ['boards.greenhouse.io', 'job-boards.greenhouse.io', 'boards-api.greenho
          '*.icims.com', 'www.atlassian.com', 'www.amazon.jobs', 'lifeattiktok.com', 'jobs.bytedance.com', 'www.metacareers.com',
          'apply.workable.com', 'recruiting.paylocity.com', '*.applytojob.com', '*.taleo.net', 'jobs.dover.com',
          'paycomonline.net', 'www.paycomonline.net', '*.eightfold.ai', 'apply.careers.microsoft.com', 'recruiting.ultipro.com', 'recruiting2.ultipro.com',
-         '*.rec.pro.ukg.net', 'workforcenow.adp.com', 'myjobs.adp.com', 'recruitingbypaycor.com']
+         '*.rec.pro.ukg.net', 'workforcenow.adp.com', 'myjobs.adp.com', 'recruitingbypaycor.com',
+         '*.csod.com']
 
 
 # Being a polite client is what keeps these lookups from being blocked: say what we are, never send more than
@@ -759,7 +761,10 @@ def ld_place(loc):
     region = str(a.get('addressRegion') or '')
     if country:  # Eightfold writes the region as "AL,US"
         region = re.sub(rf'\s*,\s*{re.escape(str(country))}$', '', region)
-    return ', '.join(str(x) for x in (a.get('addressLocality'), region, country) if x)
+    town = str(a.get('addressLocality') or '')
+    if region:  # and some Cornerstone sites the town as "Springfield, IL"
+        town = re.sub(rf'\s*,\s*{re.escape(region)}$', '', town)
+    return ', '.join(str(x) for x in (town, region, country) if x)
 
 
 def from_json_ld(j, url):
@@ -1109,6 +1114,26 @@ def paycor(p):
             'consent': [], 'apply_url': apply_url, 'form_note': note}
 
 
+def small_keys(x):
+    """The same data with each name's first letter in lower case: Cornerstone writes "Title" and "HiringOrganization"."""
+    if isinstance(x, dict):
+        return {k[:1].lower() + k[1:]: small_keys(v) for k, v in x.items()}
+    return [small_keys(v) for v in x] if isinstance(x, list) else x
+
+
+def cornerstone(p):
+    """A Cornerstone posting (<company>.csod.com). Job lists link its form (.../requisition/<id>/application), which holds no
+    job data; the posting's own page does. A posting that has closed answers the same empty page as some open ones
+    (2 and 2 of 21 on 2027-01-01), so without the data it's only "may have closed"."""
+    _, body = page(f"{p['site']}/home/requisition/{p['id']}?c={p['company']}")
+    j = json_ld_posting(body)
+    if not j:
+        raise Failed("the page has no job data: the posting may have closed. Open it in the browser to check.", apply_url=p['apply'])
+    d = from_json_ld(small_keys(j), p['site'])
+    d['apply_url'] = p['apply']
+    return d
+
+
 def atlassian(p):
     # Atlassian's iCIMS links often answer 410 Gone, while its own careers site lists the same job by the same id.
     if not _atlassian:
@@ -1287,6 +1312,11 @@ def parse(url):
     if host == 'recruitingbypaycor.com':
         client, jid = (q.get('clientId') or [''])[0], (q.get('id') or [''])[0]
         return 'paycor', {'client': client, 'id': jid} if re.fullmatch(r'[0-9a-f]{32}', client) and re.fullmatch(r'[0-9a-f]{32}', jid) else None
+    if host.endswith('.csod.com'):
+        m = re.match(r'(/ux/ats/careersite/\d+)/(?:home/)?requisition/(\d+)', path, re.I)
+        company = host.split('.')[0]
+        site = m and f'https://{host}{m.group(1).lower()}'
+        return 'cornerstone', m and {'site': site, 'id': m.group(2), 'company': company, 'apply': f'{site}/requisition/{m.group(2)}/application?c={company}'}
     if 'linkedin.com' in host:
         return None, None  # never read LinkedIn (SKILL.md)
     return 'other', {'url': url.strip()}
@@ -1298,7 +1328,7 @@ ATLASSIAN_ICIMS = {'careers-americas.icims.com', 'campus-americas.icims.com'}
 SITES = {'greenhouse': greenhouse, 'ashby': ashby, 'lever': lever, 'workday': workday,
          'smartrecruiters': smartrecruiters, 'rippling': rippling, 'oracle': oracle, 'atlassian': atlassian,
          'icims': icims, 'amazon': amazon, 'bytedance': bytedance, 'workable': workable, 'paylocity': paylocity, 'taleo': taleo, 'dover': dover,
-         'eightfold': eightfold, 'ukg': ukg, 'adp': adp, 'paycor': paycor, 'other': other}
+         'eightfold': eightfold, 'ukg': ukg, 'adp': adp, 'paycor': paycor, 'cornerstone': cornerstone, 'other': other}
 
 
 # ---- eligibility screen: the posting's own words against the profile, before anyone tailors for it ----
@@ -2096,7 +2126,7 @@ def cover_letter(site, p):
 SOURCE = {'other': 'the posting page', 'icims': 'the iCIMS posting page', 'amazon': 'the Amazon posting page',
           'bytedance': 'the posting page', 'atlassian': "Atlassian's public job list", 'paylocity': 'the Paylocity posting page',
           'taleo': 'the Taleo posting page', 'eightfold': 'the Eightfold posting page', 'ukg': 'the UKG posting page', 'adp': "ADP's public job data",
-          'paycor': 'the Paycor posting page'}
+          'paycor': 'the Paycor posting page', 'cornerstone': 'the Cornerstone posting page'}
 
 
 def as_markdown(url, site, p):
@@ -2147,8 +2177,8 @@ def url_key(url):
     """A link reduced to what identifies the posting, so the same posting matches however it was copied."""
     u = urllib.parse.urlparse(str(url or '').strip().lower())
     ids = [v[0] for k, v in sorted(urllib.parse.parse_qs(u.query).items()) if ID_PARAM.search(k)]
-    short = next((k for k in fi.posting_keys(url) if k.startswith(('workable:', 'phenom:'))), None)
-    if short:  # the same job with and without the company or title in its link
+    short = next((k for k in fi.posting_keys(url) if k.startswith(('workable:', 'phenom:', 'cornerstone:'))), None)
+    if short:  # the same job with and without the company or title in its link, or its page and its form
         return short
     return u.netloc.removeprefix('www.') + u.path.rstrip('/').removesuffix('/application').removesuffix('/apply') + ''.join(ids)
 
@@ -2217,7 +2247,7 @@ def fetch_item(n, url, out_dir, status, rows, blocked, note_company=None):
         p['company'], p['role'] = ' '.join(str(p['company'] or '').split()), ' '.join(str(p['role'] or '').split())
         if note_company and p.get('company_from_url') and p['company'].endswith(' employer'):  # the page names no company
             p['company'] = note_company
-        if site in ('other', 'eightfold', 'ukg', 'adp', 'paycor') and (not p['role'] or not p['description']):
+        if site in ('other', 'eightfold', 'ukg', 'adp', 'paycor', 'cornerstone') and (not p['role'] or not p['description']):
             raise Failed("the page's job data has no title or description. Open it in the browser.")
         if status:
             p['screen'], p['screen_why'] = screen({**p, 'url': url}, status)  # the link's words count for unclear titles
