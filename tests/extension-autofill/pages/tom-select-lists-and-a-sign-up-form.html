@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Application form beside a job-alerts form</title>
+<link rel="stylesheet" href="test-page.css">
+<style>
+.ts-hidden-accessible { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+.ts-wrapper { width: 300px; } .ts-control { border: 1px solid #888; min-height: 24px; } .ts-control input { width: 120px; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; }
+</style>
+</head>
+<body>
+<!-- Tests: Waymo's own careers page (Clinch). The job-alerts form beside the application gets nothing. Each label ends in a
+     code out of sight, which isn't part of the question. Its lists are drawn by Tom Select over a hidden <select>: they have
+     no choices until you type, and the server looks for your exact words, so "Bachelor of Science" finds nothing and
+     "bachelor" does. A school with several campuses that fit as well as each other is left. A school's dates are "MM" and
+     "YYYY" number boxes under one label. "Do you require work authorization?" asks for a permit, not whether you may work. -->
+<div class="call-to-action">
+  <h3>Job alerts</h3>
+  <form class="form-template">
+    <div><label for="alert_first">First Name <span class="ada-unique-content sr-only">5a1c01c2</span></label><input id="alert_first" type="text"></div>
+    <div><label for="alert_email">Email <span class="ada-unique-content sr-only">4cbcf4f8</span></label><input id="alert_email" type="email"></div>
+  </form>
+</div>
+<div class="call-to-action">
+  <form class="form-template">
+    <div><label for="first">First Name <small>(required)</small> <span class="ada-unique-content sr-only">10af806c</span></label><input id="first" type="text" required></div>
+    <div class="application-questions"><label for="place">Location <small>(required)</small> <span class="ada-unique-content sr-only">4380b37b</span></label><input id="place" type="text" required></div>
+    <div class="application-questions"><label for="permit">Do you require work authorization? <span class="ada-unique-content sr-only">c7a2a85d</span></label>
+      <select id="permit"><option value=""></option><option>Yes</option><option>No</option><option>Unknown</option></select></div>
+    <div class="application-questions"><label for="permit_kind">If yes, what kind? (If you do not need visa sponsorship, choose Not applicable.)</label>
+      <select id="permit_kind"><option value=""></option><option>CPT</option><option>OPT</option><option>J-1</option><option>Not applicable</option></select></div>
+    <div class="application-questions greenhouse-education">
+      <div class="school"><label>School <small>(required)</small> <span class="ada-unique-content sr-only">b783dc02</span></label>
+        <select id="school" required data-all="Contoso College|Northwind University - East Campus|Northwind University - West Campus"></select></div>
+      <div class="degree"><label>Degree <small>(required)</small> <span class="ada-unique-content sr-only">e0a57613</span></label>
+        <select id="degree" required data-all="Associate's Degree|Bachelor's Degree|Master's Degree"></select></div>
+      <div class="start-date"><label for="start_month">Start date <small>(required)</small></label>
+        <div><div><input type="number" id="start_month" placeholder="MM" required></div><div><input type="number" id="start_year" placeholder="YYYY" required></div></div></div>
+      <div class="end-date"><label for="end_month">End date <small>(required)</small></label>
+        <div><div><input type="number" id="end_month" placeholder="MM" required></div><div><input type="number" id="end_year" placeholder="YYYY" required></div></div></div>
+    </div>
+  </form>
+</div>
+<script>
+// A small stand-in for Tom Select with choices from a server.
+for (const sel of document.querySelectorAll('select[data-all]')) {
+  sel.className = 'tomselected ts-hidden-accessible';
+  const box = document.createElement('div');
+  box.className = 'ts-wrapper';
+  box.innerHTML = `<div class="ts-control"><input type="text" id="${sel.id}-ts-control" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-controls="${sel.id}-ts-dropdown"></div>
+    <div class="ts-dropdown" style="display: none"><div role="listbox" class="ts-dropdown-content" id="${sel.id}-ts-dropdown"></div></div>`;
+  sel.after(box);
+  const input = box.querySelector('input');
+  const list = box.querySelector('.ts-dropdown-content');
+  const show = (on) => { input.setAttribute('aria-expanded', String(on)); list.parentElement.style.display = on ? 'block' : 'none'; };
+  box.querySelector('.ts-control').addEventListener('click', () => box.classList.add('focus'));
+  let asked = 0;
+  input.addEventListener('input', () => {
+    const turn = ++asked;
+    if (!input.value) { show(false); return; }
+    box.classList.add('loading');
+    setTimeout(() => {
+      if (turn !== asked) return;
+      box.classList.remove('loading');
+      const hits = sel.dataset.all.split('|').filter((t) => t.toLowerCase().includes(input.value.toLowerCase()));
+      list.innerHTML = hits.map((t) => `<div class="option" role="option">${t}</div>`).join('') || '<div class="no-results">No results found</div>';
+      show(true);
+    }, 150);
+  });
+  list.addEventListener('click', (e) => {
+    const o = e.target.closest('.option');
+    if (!o) return;
+    sel.innerHTML = `<option value="1" selected>${o.textContent}</option>`;
+    input.value = '';
+    show(false);
+  });
+  const close = () => { box.classList.remove('focus'); show(false); };
+  input.addEventListener('blur', close);
+  input.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); });
+}
+</script>
+<script type="application/json" id="expected">
+{
+  "values": {
+    "#alert_first": "",
+    "#alert_email": "",
+    "#first": "Alex",
+    "#place": "Springfield, IL",
+    "#permit": "Yes",
+    "#permit_kind": "CPT",
+    "#school": "",
+    "#degree": "Bachelor's Degree",
+    "#start_month": "09",
+    "#start_year": "2026",
+    "#end_month": "06",
+    "#end_year": "2030"
+  },
+  "left": ["School"],
+  "notLeft": ["First Name", "Location 4380b37b", "Start date", "End date", "YYYY"],
+  "required": ["School"]
+}
+</script>
+</body>
+</html>

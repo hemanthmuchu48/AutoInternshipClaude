@@ -26,7 +26,7 @@ Use the subagent tool (Task or Agent, type `general-purpose`). Without one, foll
 
    **Clicking Apply for the user.** On BrassRing, ADP, Paycom, ClearCompany and isolved Hire, the sign-in comes after **Apply**. Open the job's page in its tab (its `apply_url`, or its link when it has none), wait 8 seconds, and `find` "the cookie notice's Deny or Reject button; the Apply button; sign-in, name, email or password boxes", in one browser batch. When it shows such boxes, the tab is already where the user signs in: stop there. Otherwise, in a second batch, click Deny when there is one, wait 1 second, click **Apply** by reference, wait 6 seconds, and `find` "sign-in or create-account page; name, email or password boxes". Never click a button that applies with LinkedIn, Indeed or another account. Stop at the first page that asks for a name, an email or a password, or whether to sign in or create an account: leave it as it is, and type nothing there. When the application itself opens (the user is signed in already), it needs no sign-in: start its filling subagent. When nothing changed, try once more; only after that, ask for the click in the sign-in message ("click Apply, then sign in"). Do this only for a job that's going ahead: a pick the fetch read, once its tailoring has started; an unread pick, once its reply says `Eligibility: ok`. On any other site, its filling subagent goes to the form itself and stops at a sign-in page.
 
-   **BrassRing** (`brassring.com`): every company needs its own sign-in, and all of them stay signed in side by side, so run its forms at the same time. Once a job's resume is ready, start its filling subagent with `Tab: wait in tab <id> for the user's sign-in`, and tell the user: "The form starts by itself, so there's no need to reply."
+   **BrassRing** (`brassring.com`, `jobs.ubs.com`): every company needs its own sign-in, and all of them stay signed in side by side, so run its forms at the same time. Once a job's resume is ready, start its filling subagent with `Tab: wait in tab <id> for the user's sign-in`, and tell the user: "The form starts by itself, so there's no need to reply."
 
    **Shared sign-ins, one company at a time.** On these sites, signing in to one company ends the sign-in at the one before. Each line is a group of its own:
    - UKG (`ultipro.com`, `ukg.net`)
@@ -216,7 +216,17 @@ When the Tab line says to wait for the user's sign-in: once you've read everythi
 the tab's title says "Permission Denied",
 open the application link in that tab once and keep waiting. After 20 batches, stop: Status: needs the user, with
 "sign in to <company> (UKG)" or "(BrassRing)" on the For the user line.
-On BrassRing (brassring.com), attach the files before pressing the Fill button, on the page that takes them: click "Add
+On Cornerstone (csod.com), attach the resume first and wait 15 seconds, then press the Fill button, on every step that has a
+Next button. Check each job, school and date against resume-src/, delete projects listed as jobs, tick Degree in Progress,
+and set every skill's Type (the highest level for a skill the resume shows) in one browser batch. A click on a radio button's or
+checkbox's reference does nothing there: click the words beside it, then check it's chosen. On Waymo, press the Fill button,
+attach both files, and leave Job Alerts alone; a code sent by email after Submit is the user's (filling.md, "Keep browser work
+cheap").
+On TikTok and ByteDance, attach the resume first, also over an older one, wait 8 seconds, click Yes under "Parse the resume and
+overwrite text in the fields below?", wait until "Parsing" is gone, then press the Fill button. Check every job, school, project
+and date against resume-src/, and paste cover-letter.txt into Self-introduction. Press Escape after picking in a list that takes
+several answers. When the page says no applications are left, stop and say so (filling.md, "Keep browser work cheap").
+On BrassRing (brassring.com, jobs.ubs.com), attach the files before pressing the Fill button, on the page that takes them: click "Add
 resume/CV", wait 4 seconds, find "Resume file (AutoInternship)" in the pop-up and attach the PDF to it; the pop-up closes
 when it's in (up to 20 seconds), and the page shows the file name. The cover letter goes the same way: "Add cover letter",
 then "Cover letter file (AutoInternship)". Never tick "Use my profile": it sends no resume. When it's ticked, untick it, and
@@ -260,8 +270,10 @@ doesn't have (U.S. citizen, U.S. person, clearance) (filling.md, "Logging the tr
 a closed posting, open job-posting.md's Apply at address if it has one you haven't opened. When profile.json's
 applyDespiteDates is yes, dates never stop the form: answer every date question truthfully from availableFrom and
 availableUntil, even when a No ends the application; list a required one with no true choice under Questions.
-Authorized to work "without restrictions", "on an unrestricted basis" or "permanently" is No when workAuthDetails
-names a visa or permit; plainly authorized to work is workAuthorized (filling.md, "How to answer").
+Authorized to work "without restrictions", "on an unrestricted basis" or "permanently" takes the saved answer that names
+those words, else No when workAuthDetails names a visa or permit; plainly authorized to work is workAuthorized. "Do you
+require work authorization?" takes its own saved answer, else Yes with a visa or permit, else No; "what kind" after it is that
+permit for Yes and "Not applicable" for No (filling.md, "How to answer").
 A required middle name the user doesn't have: a single space, then "N/A" if the form refuses the space; never ask
 (filling.md, "How to answer").
 Whether the user already has a degree is No while they're still studying for it, even when No ends the

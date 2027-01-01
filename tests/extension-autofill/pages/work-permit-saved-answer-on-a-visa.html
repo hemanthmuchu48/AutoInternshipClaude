@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Your own answer about needing a work permit</title>
+<link rel="stylesheet" href="test-page.css">
+</head>
+<body>
+<!-- Tests: a saved "require work authorization" = No settles that question and the one after it ("Not applicable"), on a visa
+     too. Whether you may work, and sponsorship, keep their own answers. -->
+<form>
+  <div><label for="permit">Do you require work authorization?</label>
+    <select id="permit"><option value="">Select</option><option>Yes</option><option>No</option></select></div>
+  <div><label for="kind">If yes, what kind? (If you do not need a visa, select Not applicable.)</label>
+    <select id="kind"><option value="">Select</option><option>CPT</option><option>OPT</option><option>Not applicable</option></select></div>
+  <div><label for="may">Are you authorized to work in the United States?</label>
+    <select id="may"><option value="">Select</option><option>Yes</option><option>No</option></select></div>
+  <div><label for="sponsor">Will you now or in the future need visa sponsorship?</label>
+    <select id="sponsor"><option value="">Select</option><option>Yes</option><option>No</option></select></div>
+</form>
+<script type="application/json" id="expected">
+{
+  "profile": { "savedAnswers": [{ "match": "require work authorization", "answer": "No" }] },
+  "values": { "#permit": "No", "#kind": "Not applicable", "#may": "Yes", "#sponsor": "Yes" }
+}
+</script>
+</body>
+</html>

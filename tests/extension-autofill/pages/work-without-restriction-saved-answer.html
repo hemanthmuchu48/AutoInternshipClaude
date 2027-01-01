@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Your own answer about working without restriction</title>
+<link rel="stylesheet" href="test-page.css">
+</head>
+<body>
+<!-- Tests: a saved answer of your own about restrictions settles "authorized to work without restriction?", visa or not, and
+     the same asked together with sponsorship. Wordings it doesn't name still get No on a visa, and so does this question when
+     only a general "authorized to work" answer is saved (see work-authorization-on-a-visa-without-sponsorship.html). -->
+<form>
+  <div><label for="a">Are you authorized to work in the United States without restriction?</label>
+    <select id="a"><option value="">Select</option><option>Yes</option><option>No</option></select></div>
+  <div><label for="b">Are you authorized to work here without restrictions and without sponsorship?</label>
+    <select id="b"><option value="">Select</option><option>Yes</option><option>No</option></select></div>
+  <div><label for="c">Are you permanently authorized to work in the United States?</label>
+    <select id="c"><option value="">Select</option><option>Yes</option><option>No</option></select></div>
+</form>
+<script type="application/json" id="expected">
+{
+  "profile": { "needsSponsorship": "no", "needsSponsorshipForInternship": "no",
+    "savedAnswers": [{ "match": "authorized to work", "answer": "Yes" }, { "match": "without restriction", "answer": "Yes" }] },
+  "values": { "#a": "Yes", "#b": "Yes", "#c": "No" }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Work permit questions without a visa</title>
+<link rel="stylesheet" href="test-page.css">
+</head>
+<body>
+<!-- Tests: "Do you require work authorization?" for a citizen, whose "authorized to work" answer is Yes: No here, ahead of a
+     saved answer about being authorized, and "Not applicable" to what follows it. The usual question still gets Yes. -->
+<form>
+  <div><label for="permit">Do you require work authorization?</label>
+    <select id="permit"><option value="">Select</option><option>Yes</option><option>No</option></select></div>
+  <div><label for="kind">If yes, what type? (If you do not need a visa, select Not applicable.)</label>
+    <select id="kind"><option value="">Select</option><option>CPT</option><option>OPT</option><option>Not applicable</option></select></div>
+  <div><label for="may">Are you authorized to work in the United States?</label>
+    <select id="may"><option value="">Select</option><option>Yes</option><option>No</option></select></div>
+</form>
+<script type="application/json" id="expected">
+{
+  "profile": { "workAuthDetails": "U.S. citizen", "needsSponsorship": "no", "needsSponsorshipForInternship": "no",
+    "savedAnswers": [{ "match": "work authorization", "answer": "Yes" }] },
+  "values": { "#permit": "No", "#kind": "Not applicable", "#may": "Yes" },
+  "left": [],
+  "notLeft": ["Do you require work authorization"]
+}
+</script>
+</body>
+</html>

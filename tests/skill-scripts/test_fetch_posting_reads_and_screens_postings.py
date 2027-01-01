@@ -380,6 +380,44 @@ class ReadsPaycorPostings(FakesSites):
         self.assertEqual(fp.parse(f'{PAYCOR}/CareerHome.action?clientId=' + 'a1' * 16), ('paycor', None))
 
 
+CORNERSTONE = 'https://northwind.csod.com/ux/ats/careersite/4'
+CORNERSTONE_FORM = f'{CORNERSTONE}/requisition/123/application'
+CORNERSTONE_PAGE = f'{CORNERSTONE}/home/requisition/123?c=northwind'
+
+
+class ReadsCornerstonePostings(FakesSites):
+    def read(self, body):
+        self.sites((CORNERSTONE_PAGE, 200, body, None))
+        with tempfile.TemporaryDirectory() as out:
+            return fp.fetch_item(1, CORNERSTONE_FORM, out, None, None, set())
+
+    def test_reads_the_posting_behind_a_link_to_its_form(self):
+        j = {'@context': 'http://schema.org', '@type': 'JobPosting', 'DatePosted': '2026-11-02T00:00:00', 'Title': 'Data Intern',
+             'Description': '<p>Build data tools.</p><ul><li>Python</li></ul>',
+             'jobLocation': [{'@type': 'Place', 'Address': {'@type': 'PostalAddress', 'addressLocality': 'Springfield, IL', 'addressRegion': 'IL',
+                                                            'addressCountry': {'@type': 'Country', 'Name': 'US'}}}],
+             'HiringOrganization': {'@type': 'Organization', 'Name': 'Northwind Labs'}}
+        item, p = self.read(f'<html><body><script type="application/ld+json">{json.dumps(j)}</script></body></html>')
+        self.assertEqual((p['company'], p['role'], p['location'], p['posted']), ('Northwind Labs', 'Data Intern', 'Springfield, IL, US', '2026-11-02'))
+        self.assertIn('- Python', p['description'])
+        self.assertEqual(item['apply_url'], f'{CORNERSTONE_FORM}?c=northwind')
+
+    def test_a_page_without_job_data_goes_to_the_browser(self):  # a closed posting's page looks like some open ones'
+        item, _ = self.read('<html><body><div id="root"></div></body></html>')
+        self.assertIs(item['ok'], False)
+        self.assertNotIn('closed', item)
+        self.assertIn('may have closed', item['error'])
+
+    def test_a_postings_page_and_its_form_are_one_posting(self):
+        for link in (CORNERSTONE_PAGE, CORNERSTONE_FORM, f'{CORNERSTONE}/requisition/123'):
+            self.assertEqual(fp.parse(link)[1]['id'], '123', link)
+            self.assertEqual(fp.url_key(link), fp.url_key(CORNERSTONE_FORM), link)
+            self.assertTrue(fi.posting_keys(link) & fi.posting_keys(CORNERSTONE_FORM), link)
+        for other in (f'{CORNERSTONE}/requisition/124/application', CORNERSTONE_FORM.replace('northwind', 'contoso')):
+            self.assertNotEqual(fp.url_key(other), fp.url_key(CORNERSTONE_FORM), other)
+        self.assertEqual(fp.parse(f'{CORNERSTONE}/home?c=northwind'), ('cornerstone', None))
+
+
 class FindsWhereTheFormIs(FakesSites):
     def test_reads_the_id_from_eightfold_links(self):
         for url in (EIGHTFOLD_JOB, f'{EIGHTFOLD}/careers?pid=1234567&domain=northwind.example.com',

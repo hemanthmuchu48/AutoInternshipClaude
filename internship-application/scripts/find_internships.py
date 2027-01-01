@@ -727,6 +727,10 @@ def posting_keys(url, company=None):
         p = re.search(r'(?:^|&)id=([0-9a-f]{32})(?:&|$)', query)
         if p:
             keys.add('paycor:' + p.group(1))
+    if host.endswith('.csod.com'):  # Cornerstone: /careersite/<n>/home/requisition/<id> and .../requisition/<id>/application
+        c = re.search(r'/requisition/(\d+)', path)
+        if c:
+            keys.add(f"cornerstone:{host.split('.')[0]}:{c.group(1)}")
     icims = host.endswith('icims.com') or host.endswith('jibeapply.com') or re.search(r'(?:^|&)icims=1', query)
     j = re.search(r'/jobs/(\d+)', path) if icims else None
     if j:

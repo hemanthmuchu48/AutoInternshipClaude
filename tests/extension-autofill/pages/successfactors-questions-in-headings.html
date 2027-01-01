@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>SuccessFactors lists with their questions in headings</title>
+<link rel="stylesheet" href="test-page.css">
+</head>
+<body>
+<!-- Tests: a SuccessFactors form that labels every list "Please select one of the options" and writes its question in a heading
+     in the table row above. Only a short question is taken for the list's own: a paragraph, or a heading that doesn't ask
+     anything, isn't, and its list is left. -->
+<form><table>
+  <tr><th></th><td><div role="heading"><b>Are you at least 18 years old?</b></div></td></tr>
+  <tr><th><label>Please select one of the options <span class="required">*</span></label></th><td><input class="rcmpaginatedselectinput" id="1:_input" role="combobox" aria-label="Please select one of the options" aria-controls="1:_listSelect" aria-required="true" placeholder="No Selection"></td></tr>
+  <tr><th></th><td><div role="heading">Will you now or in the future need sponsorship to work in the United States?</div></td></tr>
+  <tr><th><label>Please select one of the options <span class="required">*</span></label></th><td><input class="rcmpaginatedselectinput" id="2:_input" role="combobox" aria-label="Please select one of the options" aria-controls="2:_listSelect" aria-required="true" placeholder="No Selection"></td></tr>
+  <tr><th></th><td><div role="heading">Has Northwind Labs employed you before?</div></td></tr>
+  <tr><th><label>Please select one of the options <span class="required">*</span></label></th><td><input class="rcmpaginatedselectinput" id="3:_input" role="combobox" aria-label="Please select one of the options" aria-controls="3:_listSelect" aria-required="true" placeholder="No Selection"></td></tr>
+  <tr><th></th><td><div role="heading">Veteran status: this form is voluntary.</div></td></tr>
+  <tr><th><label>Please select one of the options <span class="required">*</span></label></th><td><input class="rcmpaginatedselectinput" id="4:_input" role="combobox" aria-label="Please select one of the options" aria-controls="4:_listSelect" aria-required="true" placeholder="No Selection"></td></tr>
+</table></form>
+<script>
+  for (const input of document.querySelectorAll('.rcmpaginatedselectinput')) {
+    const id = input.getAttribute('aria-controls');
+    input.addEventListener('click', () => {
+      const old = document.getElementById(id);
+      if (old) { old.remove(); return; }
+      const list = document.createElement('ul');
+      list.id = id;
+      list.setAttribute('role', 'listbox');
+      list.innerHTML = ['No Selection', 'Yes', 'No'].map((t) => `<li role="option">${t}</li>`).join('');
+      list.addEventListener('click', (e) => { input.value = e.target.textContent; list.remove(); });
+      input.parentElement.append(list);
+    });
+  }
+</script>
+<script type="application/json" id="expected">
+{
+  "values": { "#\\31 \\:_input": "Yes", "#\\32 \\:_input": "Yes", "#\\33 \\:_input": "", "#\\34 \\:_input": "" },
+  "left": ["Has Northwind Labs employed you before?", "Please select one of the options"],
+  "required": ["Has Northwind Labs employed you before?"]
+}
+</script>
+</body>
+</html>

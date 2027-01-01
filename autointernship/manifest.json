@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "AutoInternship",
-  "version": "1.2.3",
+  "version": "1.2.4",
   "description": "Fill job applications from your saved profile, then hand the rest to Claude.",
   "permissions": ["storage", "activeTab", "scripting"],
   "host_permissions": [
@@ -49,7 +49,12 @@
     "https://myjobs.adp.com/*",
     "https://recruitingbypaycor.com/*",
     "https://*.brassring.com/*",
-    "https://*.breezy.hr/*"
+    "https://*.breezy.hr/*",
+    "https://*.csod.com/*",
+    "https://careers.withwaymo.com/*",
+    "https://jobs.ubs.com/*",
+    "https://lifeattiktok.com/*",
+    "https://jobs.bytedance.com/*"
   ],
   "background": { "service_worker": "background.js" },
   "content_scripts": [
@@ -113,7 +118,14 @@
         "https://*.brassring.com/TGnewUI/*",
         "https://*.brassring.com/TGNewUI/*",
         "https://*.brassring.com/tgnewui/*",
-        "https://*.breezy.hr/p/*"
+        "https://*.breezy.hr/p/*",
+        "https://*.csod.com/ux/ats/careersite/*",
+        "https://careers.withwaymo.com/*jobs/*",
+        "https://jobs.ubs.com/TGnewUI/*",
+        "https://jobs.ubs.com/TGNewUI/*",
+        "https://jobs.ubs.com/tgnewui/*",
+        "https://lifeattiktok.com/*",
+        "https://jobs.bytedance.com/*"
       ],
       "js": ["bridge.js"],
       "all_frames": true,
